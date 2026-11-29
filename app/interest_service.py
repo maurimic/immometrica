@@ -330,20 +330,25 @@ def fetch_drklein_quote_for_property(
             mem_entry = _MEM_QUOTE_CACHE.get(cache_key)
             if mem_entry and (time.monotonic() - mem_entry[0]) < _MEM_QUOTE_TTL_SECONDS:
                 cached_copy = dict(mem_entry[1])
-                cached_copy["cached"] = True
-                cached_copy["calculator_url"] = calc_url
-                return cached_copy
+                if cached_copy.get("is_live_quote") and cached_copy.get("nominal_rate") is not None:
+                    cached_copy["cached"] = True
+                    cached_copy["has_offer"] = True
+                    cached_copy["no_offer"] = False
+                    cached_copy["calculator_url"] = calc_url
+                    return cached_copy
 
         raw_cache = get_system_setting(cache_key)
         if raw_cache:
             try:
                 cached_data = json.loads(raw_cache)
                 fetched_at_str = cached_data.get("fetched_at")
-                if fetched_at_str:
+                if fetched_at_str and cached_data.get("is_live_quote") and cached_data.get("nominal_rate") is not None:
                     fetched_at = datetime.strptime(fetched_at_str, "%Y-%m-%d %H:%M:%S")
                     berlin_now = get_berlin_now().replace(tzinfo=None)
                     if berlin_now - fetched_at < timedelta(hours=12):
                         cached_data["cached"] = True
+                        cached_data["has_offer"] = True
+                        cached_data["no_offer"] = False
                         cached_data["calculator_url"] = calc_url
                         with _MEM_QUOTE_LOCK:
                             _MEM_QUOTE_CACHE[cache_key] = (time.monotonic(), dict(cached_data))
@@ -375,10 +380,11 @@ def fetch_drklein_quote_for_property(
         }
     }
 
+    no_offer_reason = "Für diese Anfrage liegt bei Dr. Klein kein Finanzierungsangebot vor."
     try:
         resp = requests.post(api_url, headers=headers, json=payload, timeout=4.0)
         if resp.status_code == 200:
-            res_json = resp.json()
+            res_json = resp.json() if resp.text else {}
             soll_zins = float(res_json.get("sollZins") or 0.0)
             eff_zins = float(res_json.get("effektivZins") or soll_zins)
             monthly_rate = float(res_json.get("monatlicheRate") or 0.0)
@@ -401,6 +407,8 @@ def fetch_drklein_quote_for_property(
                     "calculator_url": calc_url,
                     "cached": False,
                     "is_live_quote": True,
+                    "has_offer": True,
+                    "no_offer": False,
                     "fetched_at": get_berlin_now_str()
                 }
                 with _MEM_QUOTE_LOCK:
@@ -410,41 +418,30 @@ def fetch_drklein_quote_for_property(
                 except Exception as e:
                     logger.warning(f"Error persisting quote cache: {e}")
                 return result
+        elif resp.status_code != 204:
+            no_offer_reason = f"Kein Finanzierungsangebot von Dr. Klein erhalten (HTTP {resp.status_code})."
     except Exception as e:
-        logger.info(f"Dr. Klein live quote request timed out or failed ({e}), using tiered volume benchmark.")
-
-    # Graceful Fallback: Volume-adjusted market rate based on Dr. Klein daily benchmark
-    base_benchmark = get_active_mortgage_interest_rate()
-    volume_markup = 0.0
-    if loan_clean < 65000:
-        volume_markup = 0.60
-    elif loan_clean < 100000:
-        volume_markup = 0.50
-    elif loan_clean < 150000:
-        volume_markup = 0.20
-    elif loan_clean >= 400000:
-        volume_markup = -0.12
-
-    ltv_markup = 0.20 if ltv > 85.0 else 0.0
-    adjusted_nominal = round(base_benchmark + volume_markup + ltv_markup, 2)
-    adjusted_effective = round(adjusted_nominal + 0.12, 2)
-    approx_rate = round(loan_clean * ((adjusted_nominal + repayment_rate) / 100.0) / 12.0, 2)
+        logger.info(f"Dr. Klein live quote request timed out or failed ({e}); no synthetic fallback rate applied.")
+        no_offer_reason = "Dr. Klein Live-Schnittstelle aktuell nicht erreichbar – kein Finanzierungsangebot verfügbar."
 
     return {
         "price": p_clean,
         "loan_amount": loan_clean,
-        "nominal_rate": adjusted_nominal,
-        "effective_rate": adjusted_effective,
-        "monthly_rate": approx_rate,
+        "nominal_rate": None,
+        "effective_rate": None,
+        "monthly_rate": None,
         "term_years": term_years,
         "repayment_rate": repayment_rate,
-        "bank_name": "Dr. Klein Konditionsvergleich",
-        "bank_code": "BENCHMARK_VOLUME_ADJUSTED",
+        "bank_name": "Kein Finanzierungsangebot",
+        "bank_code": "NO_OFFER",
         "ltv": ltv,
-        "source": "Dr. Klein Baufinanzierung (Volumen-Staffelung)",
+        "source": "Dr. Klein Live-Schnittstelle",
         "calculator_url": calc_url,
         "cached": False,
         "is_live_quote": False,
+        "has_offer": False,
+        "no_offer": True,
+        "no_offer_reason": no_offer_reason,
         "fetched_at": get_berlin_now_str()
     }
 
@@ -516,18 +513,28 @@ def get_property_mortgage_interest_quote(
     rates_by_term = []
     for t in terms:
         t_data = term_map.get(t, {})
+        nom_val = t_data.get("nominal_rate")
+        has_t_offer = (nom_val is not None)
         rates_by_term.append({
             "years": t,
-            "nominal_rate": t_data.get("nominal_rate"),
+            "nominal_rate": nom_val,
             "effective_rate": t_data.get("effective_rate"),
             "monthly_rate": t_data.get("monthly_rate"),
             "bank_name": t_data.get("bank_name"),
             "bank_code": t_data.get("bank_code"),
+            "has_offer": has_t_offer,
+            "display_rate": f"{nom_val:.2f}".replace(".", ",") + " %" if has_t_offer else "/",
             "label": f"{t} Jahre (Standard)" if t == 10 else f"{t} Jahre",
             "is_default": (t == 10)
         })
 
     res = dict(primary_quote)
+    has_offer = res.get("nominal_rate") is not None
+    res["has_offer"] = has_offer
+    res["no_offer"] = not has_offer
+    res["any_term_has_offer"] = any(r.get("has_offer") for r in rates_by_term)
+    if not has_offer and not res.get("no_offer_reason"):
+        res["no_offer_reason"] = f"Kein Finanzierungsangebot für {term_years} Jahre Zinsbindung verfügbar."
     res["rates_by_term"] = rates_by_term
     res["buy_costs_from_equity"] = buy_costs_from_equity
     return res

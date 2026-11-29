@@ -475,7 +475,7 @@ def scrape_kleinanzeigen_deals(
                     postal_code=resolved_plz,
                     living_space=eff_sqm
                 )
-                monthly_cashflow = cf.get("monthly_cashflow", 0.0)
+                monthly_cashflow = cf.get("monthly_cashflow")
 
                 is_private = 1 if ("provisionsfrei" in combined_card or "privatverkauf" in combined_card or "von privat" in combined_card or "ohne provision" in combined_card) else 0
                 comm_pct = 0.0 if is_private else 3.57
@@ -483,7 +483,7 @@ def scrape_kleinanzeigen_deals(
                 tags = ["Live Scraped", "Kleinanzeigen", resolved_state]
                 if gross_yield >= 5.5:
                     tags.append("Top-Rendite")
-                if monthly_cashflow > 0:
+                if monthly_cashflow is not None and monthly_cashflow > 0:
                     tags.append("Positiver Cashflow")
                 if is_private:
                     tags.append("Provisionsfrei")

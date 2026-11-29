@@ -763,7 +763,7 @@
                         <div class="flex flex-wrap items-center justify-between gap-1 mb-1">
                           <span class="text-slate-500 dark:text-slate-400 font-medium">Cashflow (Ist vs. Mietspiegel):</span>
                           <span class="text-[10px] px-1.5 py-0.5 rounded bg-sky-50 dark:bg-sky-950/80 text-sky-700 dark:text-sky-300 font-mono border border-sky-200 dark:border-sky-800 shrink-0"
-                                x-text="`${formatPercent(selectedProperty.ai_analysis.metrics.applied_interest_rate || (liveRates ? liveRates.default_nominal_rate : 3.93), 2)} Live-Zins`"></span>
+                                x-text="selectedProperty.ai_analysis.metrics.applied_interest_rate !== null && selectedProperty.ai_analysis.metrics.applied_interest_rate !== undefined ? `${formatPercent(selectedProperty.ai_analysis.metrics.applied_interest_rate, 2)} Live-Zins` : '/ (Kein Angebot)'"></span>
                         </div>
                         <div class="flex flex-wrap items-baseline gap-1.5">
                           <span class="text-sm font-bold" :class="selectedProperty.ai_analysis.metrics.monthly_cashflow >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'" x-text="formatCurrency(selectedProperty.ai_analysis.metrics.monthly_cashflow) + '/M'"></span>
@@ -818,11 +818,13 @@
                           Genaue Berechnungsgrundlage:
                         </span>
                         <span class="text-[11px] text-slate-600 dark:text-slate-400 font-mono break-words"
-                              x-text="`${formatCurrency(selectedProperty.ai_analysis.metrics.current_monthly_rent > 0 ? selectedProperty.ai_analysis.metrics.current_monthly_rent : selectedProperty.ai_analysis.metrics.expected_monthly_rent, true)} Miete − ${formatCurrency(selectedProperty.ai_analysis.metrics.monthly_rate || ((selectedProperty.purchase_price * 0.8) * ((selectedProperty.ai_analysis.metrics.applied_interest_rate || 3.93) + 2.0) / 1200), true)} Bankrate − ${formatCurrency(selectedProperty.ai_analysis.metrics.additional_costs || 50, true)} ${(selectedProperty.ai_analysis.metrics.is_mfh && !selectedProperty.ai_analysis.insights.has_explicit_hausgeld) ? 'Bewirtschaftung' : 'Hausgeld'} = ${formatCurrency(selectedProperty.ai_analysis.metrics.monthly_cashflow, true)} / M`"></span>
+                              x-text="selectedProperty.ai_analysis.metrics.no_financing_offer || selectedProperty.ai_analysis.metrics.applied_interest_rate === null || selectedProperty.ai_analysis.metrics.applied_interest_rate === undefined
+                                ? `${formatCurrency(selectedProperty.ai_analysis.metrics.current_monthly_rent > 0 ? selectedProperty.ai_analysis.metrics.current_monthly_rent : selectedProperty.ai_analysis.metrics.expected_monthly_rent, true)} Miete • Bankrate: / (Kein Finanzierungsangebot von Dr. Klein)`
+                                : `${formatCurrency(selectedProperty.ai_analysis.metrics.current_monthly_rent > 0 ? selectedProperty.ai_analysis.metrics.current_monthly_rent : selectedProperty.ai_analysis.metrics.expected_monthly_rent, true)} Miete − ${formatCurrency(selectedProperty.ai_analysis.metrics.monthly_rate, true)} Bankrate − ${formatCurrency(selectedProperty.ai_analysis.metrics.additional_costs || 50, true)} ${(selectedProperty.ai_analysis.metrics.is_mfh && !selectedProperty.ai_analysis.insights.has_explicit_hausgeld) ? 'Bewirtschaftung' : 'Hausgeld'} = ${formatCurrency(selectedProperty.ai_analysis.metrics.monthly_cashflow, true)} / M`"></span>
                       </div>
                       <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] text-slate-500 dark:text-slate-400 pt-1 border-t border-slate-200/80 dark:border-slate-800/60 font-mono">
                         <div>Darlehen: <strong class="text-slate-800 dark:text-slate-200" x-text="formatCurrency(selectedProperty.ai_analysis.metrics.loan_amount || (selectedProperty.purchase_price * 0.8))"></strong> <span class="text-[9px]">(20% EK)</span></div>
-                        <div>Zinssatz (10J): <strong class="text-sky-600 dark:text-sky-300" x-text="`${formatPercent(selectedProperty.ai_analysis.metrics.applied_interest_rate || (liveRates ? liveRates.default_nominal_rate : 3.93), 2)}`"></strong> <span class="text-[9px]">(Live)</span></div>
+                        <div>Zinssatz (10J): <strong class="text-sky-600 dark:text-sky-300" x-text="selectedProperty.ai_analysis.metrics.applied_interest_rate !== null && selectedProperty.ai_analysis.metrics.applied_interest_rate !== undefined ? formatPercent(selectedProperty.ai_analysis.metrics.applied_interest_rate, 2) : '/'"></strong> <span class="text-[9px]" x-text="selectedProperty.ai_analysis.metrics.is_drklein_live_quote ? '(Live)' : '(Kein Angebot)'"></span></div>
                         <div>Tilgung: <strong class="text-slate-800 dark:text-slate-200" x-text="`${formatPercent(selectedProperty.ai_analysis.metrics.applied_repayment_rate || 2.0, 2)}`"></strong></div>
                         <div><span x-text="(selectedProperty.ai_analysis.metrics.operating_costs_label || 'Hausgeld (nicht uml.)') + ': '"></span><strong class="text-slate-800 dark:text-slate-200" x-text="formatCurrency(selectedProperty.ai_analysis.metrics.additional_costs || 50) + '/M'"></strong></div>
                       </div>
@@ -834,10 +836,12 @@
                           <div>
                             <span class="font-bold text-slate-800 dark:text-slate-100">
                               Dr. Klein Zins für dieses Objekt:
-                              <span class="text-sky-600 dark:text-sky-400 font-extrabold" x-text="`${formatPercent(selectedProperty.ai_analysis.metrics.applied_interest_rate || 4.64, 2)}`"></span>
+                              <span class="font-extrabold" :class="selectedProperty.ai_analysis.metrics.applied_interest_rate !== null && selectedProperty.ai_analysis.metrics.applied_interest_rate !== undefined ? 'text-sky-600 dark:text-sky-400' : 'text-rose-600 dark:text-rose-400'"
+                                    x-text="selectedProperty.ai_analysis.metrics.applied_interest_rate !== null && selectedProperty.ai_analysis.metrics.applied_interest_rate !== undefined ? formatPercent(selectedProperty.ai_analysis.metrics.applied_interest_rate, 2) : '/ (Kein Angebot)'"></span>
                             </span>
                             <div class="text-[10px] text-slate-500 dark:text-slate-400">
-                              Live-Angebot für <span x-text="formatCurrency(selectedProperty.purchase_price)"></span> Kaufpreis &amp; <span x-text="formatCurrency(selectedProperty.ai_analysis.metrics.loan_amount || (selectedProperty.purchase_price * 0.8))"></span> Kredit
+                              <span x-show="!selectedProperty.ai_analysis.metrics.no_financing_offer">Live-Angebot für <span x-text="formatCurrency(selectedProperty.purchase_price)"></span> Kaufpreis &amp; <span x-text="formatCurrency(selectedProperty.ai_analysis.metrics.loan_amount || (selectedProperty.purchase_price * 0.8))"></span> Kredit</span>
+                              <span x-show="selectedProperty.ai_analysis.metrics.no_financing_offer" class="text-rose-600 dark:text-rose-400 font-medium">Für diese Finanzierungskombination liegt bei Dr. Klein kein Angebot vor.</span>
                             </div>
                           </div>
                         </div>
@@ -853,7 +857,7 @@
                             <span class="text-slate-500 dark:text-slate-400 font-medium mr-1">Zinsbindungen für diesen Kaufpreis:</span>
                             <template x-for="t in selectedProperty.ai_analysis.metrics.rates_by_term" :key="t.years">
                               <span class="px-1.5 py-0.5 rounded border border-sky-300 dark:border-sky-700 bg-white dark:bg-slate-900 font-semibold text-slate-800 dark:text-slate-200">
-                                <span x-text="`${t.years}J: ${formatNumber(t.nominal_rate, 2)} %`"></span>
+                                <span x-text="t.nominal_rate !== null && t.nominal_rate !== undefined ? `${t.years}J: ${formatNumber(t.nominal_rate, 2)} %` : `${t.years}J: /`"></span>
                               </span>
                             </template>
                           </div>
@@ -944,10 +948,12 @@
                         <div>
                           <span class="font-bold text-slate-800 dark:text-slate-100">
                             Dr. Klein Zins für dieses Objekt:
-                            <span class="text-sky-600 dark:text-sky-400 font-extrabold" x-text="`${formatPercent(selectedProperty.ai_analysis.metrics.applied_interest_rate || 4.64, 2)}`"></span>
+                            <span class="font-extrabold" :class="selectedProperty.ai_analysis.metrics.applied_interest_rate !== null && selectedProperty.ai_analysis.metrics.applied_interest_rate !== undefined ? 'text-sky-600 dark:text-sky-400' : 'text-rose-600 dark:text-rose-400'"
+                                  x-text="selectedProperty.ai_analysis.metrics.applied_interest_rate !== null && selectedProperty.ai_analysis.metrics.applied_interest_rate !== undefined ? formatPercent(selectedProperty.ai_analysis.metrics.applied_interest_rate, 2) : '/ (Kein Angebot)'"></span>
                           </span>
                           <div class="text-[10px] text-slate-500 dark:text-slate-400">
-                            Live-Angebot für <span x-text="formatCurrency(selectedProperty.purchase_price)"></span> Kaufpreis &amp; <span x-text="formatCurrency(selectedProperty.ai_analysis.metrics.loan_amount || (selectedProperty.purchase_price * 0.8))"></span> Kredit
+                            <span x-show="!selectedProperty.ai_analysis.metrics.no_financing_offer">Live-Angebot für <span x-text="formatCurrency(selectedProperty.purchase_price)"></span> Kaufpreis &amp; <span x-text="formatCurrency(selectedProperty.ai_analysis.metrics.loan_amount || (selectedProperty.purchase_price * 0.8))"></span> Kredit</span>
+                            <span x-show="selectedProperty.ai_analysis.metrics.no_financing_offer" class="text-rose-600 dark:text-rose-400 font-medium">Für diese Finanzierungskombination liegt bei Dr. Klein kein Angebot vor.</span>
                           </div>
                         </div>
                       </div>
@@ -963,7 +969,7 @@
                           <span class="text-slate-500 dark:text-slate-400 font-medium mr-1">Zinsbindungen für diesen Kaufpreis:</span>
                           <template x-for="t in selectedProperty.ai_analysis.metrics.rates_by_term" :key="t.years">
                             <span class="px-1.5 py-0.5 rounded border border-sky-300 dark:border-sky-700 bg-white dark:bg-slate-900 font-semibold text-slate-800 dark:text-slate-200">
-                              <span x-text="`${t.years}J: ${formatNumber(t.nominal_rate, 2)} %`"></span>
+                              <span x-text="t.nominal_rate !== null && t.nominal_rate !== undefined ? `${t.years}J: ${formatNumber(t.nominal_rate, 2)} %` : `${t.years}J: /`"></span>
                             </span>
                           </template>
                         </div>

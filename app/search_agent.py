@@ -383,8 +383,8 @@ def execute_search_profile(profile_id: int, force: bool = False) -> Dict[str, An
         else:
             audited_actual_yield = 0.0
         audited_potential_yield = float(metrics.get("potential_gross_yield") or audited_yield)
-        audited_cashflow = float(metrics.get("monthly_cashflow") if metrics.get("monthly_cashflow") is not None else deal.get("monthly_cashflow", 0.0))
-        audited_potential_cf = float(metrics.get("potential_monthly_cashflow") if metrics.get("potential_monthly_cashflow") is not None else audited_cashflow)
+        audited_cashflow = float(metrics["monthly_cashflow"]) if metrics.get("monthly_cashflow") is not None else float(deal.get("monthly_cashflow") or 0.0)
+        audited_potential_cf = float(metrics["potential_monthly_cashflow"]) if metrics.get("potential_monthly_cashflow") is not None else audited_cashflow
         audited_rent_upside = float(metrics.get("rent_upside_percent") or 0.0)
         audited_market_dev = float(metrics.get("market_deviation_percent") if metrics.get("market_deviation_percent") is not None else deal.get("market_deviation_percent", 0.0))
         audited_score = float(ai_report.get("score") if ai_report.get("score") is not None else 0.0)

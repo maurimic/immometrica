@@ -32,8 +32,11 @@ window.immoCalculatorModule = {
     manual_state_override: false,
     mortgage_bank_name: '',
     is_live_quote: false,
+    no_financing_offer: false,
+    no_offer_reason: '',
     drklein_calculator_url: '',
     is_fetching_drklein: false,
+    _rateDebounceTimer: null,
     // AfA & Steuer-Parameter
     include_afa: false,
     building_share_percent: 80,
@@ -77,17 +80,35 @@ window.immoCalculatorModule = {
     this.calc.commission_percent = prop.commission_percent !== undefined ? prop.commission_percent : 3.57;
 
     // Use consistent live interest rate matching the AI audit
-    if (prop.ai_analysis?.metrics?.applied_interest_rate) {
-      this.calc.interest_rate = Number(prop.ai_analysis.metrics.applied_interest_rate);
-      this.calc.mortgage_bank_name = prop.ai_analysis.metrics.mortgage_bank_name || '';
-      this.calc.is_live_quote = Boolean(prop.ai_analysis.metrics.is_drklein_live_quote);
-      this.calc.drklein_calculator_url = prop.ai_analysis.metrics.drklein_calculator_url || '';
-      if (prop.ai_analysis.metrics.rates_by_term && Array.isArray(prop.ai_analysis.metrics.rates_by_term) && prop.ai_analysis.metrics.rates_by_term.length > 0) {
-        this.liveRates.rates_by_term = prop.ai_analysis.metrics.rates_by_term;
+    this.calc.user_has_modified_interest = false;
+    const auditMetrics = prop.ai_analysis?.metrics || {};
+    const auditHasRate = auditMetrics.applied_interest_rate !== null && auditMetrics.applied_interest_rate !== undefined && Number(auditMetrics.applied_interest_rate) > 0;
+    const auditNoOffer = Boolean(auditMetrics.no_financing_offer || (prop.ai_analysis?.metrics && !auditHasRate));
+    if (auditHasRate) {
+      this.calc.interest_rate = Number(auditMetrics.applied_interest_rate);
+      this.calc.mortgage_bank_name = auditMetrics.mortgage_bank_name || '';
+      this.calc.is_live_quote = Boolean(auditMetrics.is_drklein_live_quote);
+      this.calc.no_financing_offer = false;
+      this.calc.no_offer_reason = '';
+      this.calc.drklein_calculator_url = auditMetrics.drklein_calculator_url || '';
+      if (auditMetrics.rates_by_term && Array.isArray(auditMetrics.rates_by_term) && auditMetrics.rates_by_term.length > 0) {
+        this.liveRates.rates_by_term = auditMetrics.rates_by_term;
+      }
+    } else if (auditNoOffer) {
+      this.calc.interest_rate = '';
+      this.calc.mortgage_bank_name = auditMetrics.mortgage_bank_name || 'Kein Finanzierungsangebot';
+      this.calc.is_live_quote = false;
+      this.calc.no_financing_offer = true;
+      this.calc.no_offer_reason = auditMetrics.no_offer_reason || 'Für diese Anfrage liegt bei Dr. Klein kein Finanzierungsangebot vor.';
+      this.calc.drklein_calculator_url = auditMetrics.drklein_calculator_url || '';
+      if (auditMetrics.rates_by_term && Array.isArray(auditMetrics.rates_by_term) && auditMetrics.rates_by_term.length > 0) {
+        this.liveRates.rates_by_term = auditMetrics.rates_by_term;
       }
     } else if (this.liveRates?.default_nominal_rate) {
+      this.calc.no_financing_offer = false;
+      this.calc.no_offer_reason = '';
       this.calc.interest_rate = Number(this.liveRates.default_nominal_rate);
-      this.fetchTailoredObjectRate();
+      this.fetchTailoredObjectRate(true);
     }
 
     const hgExplicit = prop.ai_analysis?.insights?.has_explicit_hausgeld;
@@ -160,9 +181,11 @@ window.immoCalculatorModule = {
   },
 
   setMortgageTerm(term) {
-    if (!term || !term.nominal_rate) return;
+    if (!term || term.nominal_rate === null || term.nominal_rate === undefined || Number(term.nominal_rate) <= 0) return;
     this.calc.interest_rate = Number(term.nominal_rate);
     this.calc.selected_term_years = term.years;
+    this.calc.no_financing_offer = false;
+    this.calc.no_offer_reason = '';
     if (term.bank_name) {
       this.calc.mortgage_bank_name = term.bank_name;
     }
@@ -217,7 +240,7 @@ window.immoCalculatorModule = {
           rent: Number(this.calc.rent),
           equity_value: Number(this.calc.equity_value),
           equity_type: this.calc.equity_type,
-          interest_rate: Number(this.calc.interest_rate),
+          interest_rate: (this.calc.interest_rate !== '' && this.calc.interest_rate !== null && this.calc.interest_rate !== undefined && Number(this.calc.interest_rate) > 0) ? Number(this.calc.interest_rate) : null,
           repayment_rate: Number(this.calc.repayment_rate),
           additional_costs: Number(this.calc.additional_costs),
           renovation_costs: Number(this.calc.renovation_costs),
@@ -237,7 +260,11 @@ window.immoCalculatorModule = {
       const calcData = await res.json();
       if (calcData && calcData.buy_costs_details) {
         this.calc.result = calcData;
-        this.calc.drklein_calculator_url = this.getDrKleinUrl();
+        this.calc.drklein_calculator_url = calcData.drklein_calculator_url || this.getDrKleinUrl();
+        if (!this.calc.user_has_modified_interest) {
+          this.calc.no_financing_offer = Boolean(calcData.no_financing_offer);
+          this.calc.no_offer_reason = calcData.no_offer_reason || '';
+        }
         if (this.calc.result.mortgage_bank_name) {
           this.calc.mortgage_bank_name = this.calc.result.mortgage_bank_name;
           this.calc.is_live_quote = Boolean(this.calc.result.is_drklein_live_quote);
@@ -269,6 +296,16 @@ window.immoCalculatorModule = {
     this.fetchTailoredObjectRate(true);
   },
 
+  scheduleTailoredRateRefresh() {
+    if (this._rateDebounceTimer) {
+      clearTimeout(this._rateDebounceTimer);
+    }
+    this._rateDebounceTimer = setTimeout(() => {
+      this._rateDebounceTimer = null;
+      this.fetchTailoredObjectRate(true);
+    }, 450);
+  },
+
   handleEquityInput() {
     const val = Number(this.calc.equity_value) || 0;
     // Auto-detect if user typed a nominal euro amount (e.g. 15000 or > 100) while in percent mode
@@ -276,6 +313,7 @@ window.immoCalculatorModule = {
       this.calc.equity_type = 'amount';
     }
     this.runCalculator();
+    this.scheduleTailoredRateRefresh();
   },
 
   getDrKleinUrl() {
@@ -385,6 +423,8 @@ window.immoCalculatorModule = {
         buy_costs_from_equity: this.calc.buy_costs_from_equity ? 'true' : 'false'
       });
       if (this.calc.postal_code) params.append('postal_code', this.calc.postal_code);
+      if (this.calc.city) params.append('city', this.calc.city);
+      if (this.calc.state) params.append('state', this.calc.state);
       const res = await fetch(`/api/calculator/object-rate?${params.toString()}`);
       if (res.ok) {
         const quote = await res.json();
@@ -392,13 +432,28 @@ window.immoCalculatorModule = {
           if (quote.rates_by_term && Array.isArray(quote.rates_by_term) && quote.rates_by_term.length > 0) {
             this.liveRates.rates_by_term = quote.rates_by_term;
           }
-          if (quote.nominal_rate) {
+          this.calc.drklein_calculator_url = quote.calculator_url || this.getDrKleinUrl();
+          if (quote.has_offer !== false && quote.nominal_rate !== null && quote.nominal_rate !== undefined && Number(quote.nominal_rate) > 0) {
+            this.calc.no_financing_offer = false;
+            this.calc.no_offer_reason = '';
             if (forceApply || !this.calc.user_has_modified_interest) {
+              this.calc.user_has_modified_interest = false;
               this.calc.interest_rate = Number(quote.nominal_rate);
             }
             this.calc.mortgage_bank_name = quote.bank_name || '';
             this.calc.is_live_quote = Boolean(quote.is_live_quote);
-            this.calc.drklein_calculator_url = quote.calculator_url || this.getDrKleinUrl();
+            if (forceApply) {
+              this.runCalculator();
+            }
+          } else {
+            this.calc.no_financing_offer = true;
+            this.calc.no_offer_reason = quote.no_offer_reason || 'Für diese Anfrage liegt bei Dr. Klein kein Finanzierungsangebot vor.';
+            this.calc.is_live_quote = false;
+            this.calc.mortgage_bank_name = quote.bank_name || 'Kein Finanzierungsangebot';
+            if (forceApply || !this.calc.user_has_modified_interest) {
+              this.calc.user_has_modified_interest = false;
+              this.calc.interest_rate = '';
+            }
             if (forceApply) {
               this.runCalculator();
             }
@@ -429,14 +484,24 @@ window.immoCalculatorModule = {
       this.calc.mietspiegel_analysis = this.selectedProperty.ai_analysis?.metrics?.mietspiegel_analysis || this.selectedProperty.ai_analysis?.mietspiegel_analysis || null;
       this.calc.living_space = this.selectedProperty.living_space;
       this.calc.commission_percent = this.selectedProperty.commission_percent !== undefined ? this.selectedProperty.commission_percent : 3.57;
-      if (this.selectedProperty.ai_analysis?.metrics?.applied_interest_rate) {
-        this.calc.interest_rate = Number(this.selectedProperty.ai_analysis.metrics.applied_interest_rate);
-        this.calc.mortgage_bank_name = this.selectedProperty.ai_analysis.metrics.mortgage_bank_name || '';
-        this.calc.is_live_quote = Boolean(this.selectedProperty.ai_analysis.metrics.is_drklein_live_quote);
-        this.calc.drklein_calculator_url = this.selectedProperty.ai_analysis.metrics.drklein_calculator_url || '';
-        if (this.selectedProperty.ai_analysis.metrics.rates_by_term && Array.isArray(this.selectedProperty.ai_analysis.metrics.rates_by_term) && this.selectedProperty.ai_analysis.metrics.rates_by_term.length > 0) {
-          this.liveRates.rates_by_term = this.selectedProperty.ai_analysis.metrics.rates_by_term;
+      const mMetrics = this.selectedProperty.ai_analysis?.metrics || {};
+      const mHasRate = mMetrics.applied_interest_rate !== null && mMetrics.applied_interest_rate !== undefined && Number(mMetrics.applied_interest_rate) > 0;
+      if (mHasRate) {
+        this.calc.interest_rate = Number(mMetrics.applied_interest_rate);
+        this.calc.mortgage_bank_name = mMetrics.mortgage_bank_name || '';
+        this.calc.is_live_quote = Boolean(mMetrics.is_drklein_live_quote);
+        this.calc.no_financing_offer = false;
+        this.calc.no_offer_reason = '';
+        this.calc.drklein_calculator_url = mMetrics.drklein_calculator_url || '';
+        if (mMetrics.rates_by_term && Array.isArray(mMetrics.rates_by_term) && mMetrics.rates_by_term.length > 0) {
+          this.liveRates.rates_by_term = mMetrics.rates_by_term;
         }
+      } else if (mMetrics.no_financing_offer) {
+        this.calc.interest_rate = '';
+        this.calc.mortgage_bank_name = mMetrics.mortgage_bank_name || 'Kein Finanzierungsangebot';
+        this.calc.is_live_quote = false;
+        this.calc.no_financing_offer = true;
+        this.calc.no_offer_reason = mMetrics.no_offer_reason || 'Kein Finanzierungsangebot verfügbar.';
       }
       const hgExplicit = this.selectedProperty.ai_analysis?.insights?.has_explicit_hausgeld;
       const hgVal = Number(this.selectedProperty.ai_analysis?.insights?.hausgeld || 0);

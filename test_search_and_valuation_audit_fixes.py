@@ -605,6 +605,146 @@ class TestSearchAndValuationAuditFixes(unittest.TestCase):
             self.assertEqual(mock_can_iw.call_args.kwargs.get("property_type"), "Eigentumswohnung")
             self.assertEqual(mock_can_iw.call_args.kwargs.get("max_pages"), 1)
 
+    def test_09_drklein_no_fallback_shows_no_offer_and_slash(self):
+        from app import interest_service
+        from app.calculator import calculate_cashflow
+        from app.database import get_connection, set_system_setting
+        from app.datetime_utils import get_berlin_now_str
+
+        interest_service._MEM_QUOTE_CACHE.clear()
+
+        # 1. Stale legacy fallback cache row (is_live_quote=False) must NOT be returned as a valid quote
+        set_system_setting(
+            "drklein_quote_200000_225000_04109_10_20",
+            json.dumps({
+                "price": 200000.0,
+                "loan_amount": 225000.0,
+                "nominal_rate": 4.08,
+                "bank_code": "BENCHMARK_VOLUME_ADJUSTED",
+                "is_live_quote": False,
+                "fetched_at": get_berlin_now_str(),
+            }),
+        )
+
+        # 2. HTTP 204 across all terms -> NO synthetic 4.08% fallback; returns nominal_rate=None and '/'
+        with patch("app.interest_service.requests.post", return_value=MagicMock(status_code=204, text="")):
+            q_all_none = interest_service.get_property_mortgage_interest_quote(
+                price=200000.0,
+                equity_value=0.0,
+                equity_type="percent",
+                postal_code="04109",
+                term_years=10,
+                repayment_rate=2.0,
+                buy_costs_from_equity=False,
+                city="Leipzig",
+            )
+            self.assertIsNone(q_all_none["nominal_rate"])
+            self.assertFalse(q_all_none["has_offer"])
+            self.assertTrue(q_all_none["no_offer"])
+            self.assertEqual(q_all_none["bank_code"], "NO_OFFER")
+            self.assertEqual(len(q_all_none["rates_by_term"]), 5)
+            for item in q_all_none["rates_by_term"]:
+                self.assertIsNone(item["nominal_rate"])
+                self.assertFalse(item["has_offer"])
+                self.assertEqual(item["display_rate"], "/")
+
+            # /api/calculator/object-rate exposes this cleanly
+            r_obj = self.client.get(
+                "/api/calculator/object-rate?price=200000&equity_value=0&equity_type=percent&postal_code=04109&buy_costs_from_equity=false&city=Leipzig",
+                cookies=_auth_cookies(),
+            )
+            self.assertEqual(r_obj.status_code, 200)
+            self.assertIsNone(r_obj.json()["nominal_rate"])
+            self.assertTrue(r_obj.json()["no_offer"])
+
+            # calculate_cashflow with no rate returns no_financing_offer=True and None cashflow (no fake 4.08%)
+            cf_none = calculate_cashflow(
+                price=200000.0,
+                rent=950.0,
+                equity_value=0.0,
+                equity_type="percent",
+                buy_costs_from_equity=False,
+                postal_code="04109",
+                city="Leipzig",
+                interest_rate=None,
+            )
+            self.assertTrue(cf_none["no_financing_offer"])
+            self.assertIsNone(cf_none["interest_rate"])
+            self.assertIsNone(cf_none["monthly_rate"])
+            self.assertIsNone(cf_none["monthly_cashflow"])
+            self.assertGreater(cf_none["gross_yield"], 0.0)
+
+        # Manual interest override still computes normally even if no Dr. Klein offer exists
+        cf_manual = calculate_cashflow(
+            price=200000.0,
+            rent=950.0,
+            equity_value=0.0,
+            buy_costs_from_equity=False,
+            postal_code="04109",
+            city="Leipzig",
+            interest_rate=5.2,
+        )
+        self.assertFalse(cf_manual["no_financing_offer"])
+        self.assertEqual(cf_manual["interest_rate"], 5.2)
+        self.assertIsNotNone(cf_manual["monthly_cashflow"])
+
+        # 3. Mixed terms: 10J has offer (5.46%), 20J/30J return HTTP 204 ('/')
+        interest_service._MEM_QUOTE_CACHE.clear()
+        def _fake_mixed_post(url, json=None, **kwargs):
+            term = (json or {}).get("finanzierung", {}).get("laufzeit")
+            if term in (5, 10):
+                return MagicMock(status_code=200, text="ok", json=lambda: {"produzent": "VOBA_RHEIN_RUHR", "sollZins": 5.46, "effektivZins": 5.62, "monatlicheRate": 1119.0})
+            return MagicMock(status_code=204, text="")
+
+        with patch("app.interest_service.requests.post", side_effect=_fake_mixed_post):
+            q_mixed_20 = interest_service.get_property_mortgage_interest_quote(
+                price=160000.0,
+                equity_value=0.0,
+                postal_code="47051",
+                term_years=20,
+                buy_costs_from_equity=False,
+            )
+            self.assertIsNone(q_mixed_20["nominal_rate"])
+            self.assertTrue(q_mixed_20["no_offer"])
+            self.assertTrue(q_mixed_20["any_term_has_offer"])
+            term_map = {t["years"]: t for t in q_mixed_20["rates_by_term"]}
+            self.assertEqual(term_map[10]["nominal_rate"], 5.46)
+            self.assertEqual(term_map[10]["display_rate"], "5,46 %")
+            self.assertIsNone(term_map[20]["nominal_rate"])
+            self.assertEqual(term_map[20]["display_rate"], "/")
+            self.assertEqual(term_map[30]["display_rate"], "/")
+
+        # 4. AI Audit does not crash when Dr. Klein returns NO_OFFER (HTTP 204)
+        conn_a = get_connection()
+        try:
+            cur_a = conn_a.cursor()
+            desc_ok = "Vermietete 4-Zimmer-Wohnung mit zwei Balkonen. Aktuelle Ist-Kaltmiete 1050 EUR monatlich, Baujahr 1995, Gas-Zentralheizung."
+            cur_a.execute(
+                "INSERT INTO properties (title, address, postal_code, city, state, property_type, living_space, purchase_price, current_rent, source_portal, portal_url, description, is_online, availability_status) "
+                "VALUES ('WG Test NoOffer', 'Str 5, 04109 Leipzig', '04109', 'Leipzig', 'Sachsen', 'Eigentumswohnung', 95.0, 220000.0, 1050.0, 'Immowelt', 'https://www.immowelt.de/expose/no-offer-test-1', ?, 1, 'online')",
+                (desc_ok,),
+            )
+            no_offer_pid = cur_a.lastrowid
+            conn_a.commit()
+        finally:
+            conn_a.close()
+
+        interest_service._MEM_QUOTE_CACHE.clear()
+        with patch("app.interest_service.requests.post", return_value=MagicMock(status_code=204, text="")), \
+             patch("app.scrapers.immowelt.fetch_immowelt_expose", return_value={"success": True, "description": desc_ok, "images": ["https://mms.immowelt.de/a/1.jpg"], "details": {}}):
+            r_aud = self.client.post(f"/api/properties/{no_offer_pid}/ai-audit?skip_images=true&force_refresh=true", cookies=_auth_cookies())
+            self.assertEqual(r_aud.status_code, 200)
+            m_aud = r_aud.json()["ai_audit"]["metrics"]
+            self.assertTrue(m_aud["no_financing_offer"])
+            self.assertIsNone(m_aud["applied_interest_rate"])
+            self.assertIsNone(m_aud["monthly_cashflow"])
+
+        # 5. Rendered UI HTML contains '/' term display & 'Kein Finanzierungsangebot' banner
+        r_html = self.client.get("/", cookies=_auth_cookies())
+        self.assertEqual(r_html.status_code, 200)
+        self.assertIn("Kein Finanzierungsangebot", r_html.text)
+        self.assertIn("${term.years}J: /", r_html.text)
+
 
 if __name__ == "__main__":
     try:

@@ -83,6 +83,8 @@ def calculate_cashflow(
     Optionally computes German V+V depreciation (AfA) and tax refunds/liability.
     """
     drklein_quote = None
+    no_financing_offer = False
+    no_offer_reason: Optional[str] = None
     if interest_rate is None or interest_rate <= 0:
         try:
             from app.interest_service import get_property_mortgage_interest_quote
@@ -99,13 +101,17 @@ def calculate_cashflow(
                 state=state,
                 fixed_commission=fixed_commission,
             )
-            interest_rate = float(drklein_quote.get("nominal_rate", 3.93))
+            nom_rate = drklein_quote.get("nominal_rate") if drklein_quote else None
+            if nom_rate is not None and float(nom_rate) > 0:
+                interest_rate = float(nom_rate)
+            else:
+                interest_rate = None
+                no_financing_offer = True
+                no_offer_reason = (drklein_quote or {}).get("no_offer_reason") or "Kein Finanzierungsangebot von Dr. Klein verfügbar."
         except Exception:
-            try:
-                from app.interest_service import get_active_mortgage_interest_rate
-                interest_rate = get_active_mortgage_interest_rate()
-            except Exception:
-                interest_rate = 3.93
+            interest_rate = None
+            no_financing_offer = True
+            no_offer_reason = "Kein Finanzierungsangebot von Dr. Klein verfügbar."
 
     geo_info = resolve_location_and_tax(postal_code=postal_code, city=city, state=state)
     resolved_state = geo_info["state"]
@@ -137,16 +143,18 @@ def calculate_cashflow(
     total_investment = price + total_buy_costs + renovation_costs
     actual_equity_invested = equity_amount + (total_buy_costs if buy_costs_from_equity else 0.0)
 
-    # Monthly bank rate (Annuity)
-    annual_rate_percent = interest_rate + repayment_rate
-    monthly_rate = round(loan_amount * (annual_rate_percent / 100.0) / 12.0, 2)
-
-    # Cashflow before tax
-    monthly_cashflow = round(rent - monthly_rate - additional_costs, 2)
-    annual_cashflow = round(monthly_cashflow * 12.0, 2)
-
-    # Return on Equity (Eigenkapitalrendite / Cash-on-Cash Return)
-    cash_on_cash = round((annual_cashflow / actual_equity_invested) * 100.0, 2) if actual_equity_invested > 0 else 0.0
+    # Monthly bank rate & cashflow (only computable when a financing interest rate exists)
+    if interest_rate is not None:
+        annual_rate_percent = interest_rate + repayment_rate
+        monthly_rate: Optional[float] = round(loan_amount * (annual_rate_percent / 100.0) / 12.0, 2)
+        monthly_cashflow: Optional[float] = round(rent - monthly_rate - additional_costs, 2)
+        annual_cashflow: Optional[float] = round(monthly_cashflow * 12.0, 2)
+        cash_on_cash: Optional[float] = round((annual_cashflow / actual_equity_invested) * 100.0, 2) if actual_equity_invested > 0 else 0.0
+    else:
+        monthly_rate = None
+        monthly_cashflow = None
+        annual_cashflow = None
+        cash_on_cash = None
 
     # Gross Rental Yield (Bruttomietrendite)
     gross_yield = round(((rent * 12.0) / price) * 100.0, 2) if price > 0 else 0.0
@@ -176,30 +184,31 @@ def calculate_cashflow(
     annual_afa = round(depreciable_base * (afa_rate_percent / 100.0), 2)
     monthly_afa = round(annual_afa / 12.0, 2)
 
-    # Annual interest expense (Werbungskosten Schuldzinsen im 1. Jahr)
-    annual_interest = round(loan_amount * (interest_rate / 100.0), 2)
-    monthly_interest = round(annual_interest / 12.0, 2)
-
     # Annual additional operating costs (non-allocatable)
     annual_additional_costs = round(additional_costs * 12.0, 2)
 
     # Annual gross rental revenue
     annual_gross_rent = round(rent * 12.0, 2)
 
-    # Total deductible expenses for V+V (Werbungskosten)
-    annual_tax_deductions = round(annual_interest + annual_additional_costs + annual_afa, 2)
-
-    # Taxable income from renting (Einkünfte aus V+V)
-    taxable_income_vv = round(annual_gross_rent - annual_tax_deductions, 2)
-
-    # Tax effect (+ = refund / tax savings from loss setoff; - = tax liability from positive income)
     marginal_tax_rate_clean = max(0.0, min(60.0, float(marginal_tax_rate)))
-    annual_tax_effect = round(-taxable_income_vv * (marginal_tax_rate_clean / 100.0), 2)
-    monthly_tax_effect = round(annual_tax_effect / 12.0, 2)
-
-    # Cashflow after tax
-    monthly_cashflow_after_tax = round(monthly_cashflow + (monthly_tax_effect if include_afa else 0.0), 2)
-    annual_cashflow_after_tax = round(monthly_cashflow_after_tax * 12.0, 2)
+    if interest_rate is not None and monthly_cashflow is not None:
+        annual_interest: Optional[float] = round(loan_amount * (interest_rate / 100.0), 2)
+        monthly_interest: Optional[float] = round(annual_interest / 12.0, 2)
+        annual_tax_deductions: Optional[float] = round(annual_interest + annual_additional_costs + annual_afa, 2)
+        taxable_income_vv: Optional[float] = round(annual_gross_rent - annual_tax_deductions, 2)
+        annual_tax_effect: Optional[float] = round(-taxable_income_vv * (marginal_tax_rate_clean / 100.0), 2)
+        monthly_tax_effect: Optional[float] = round(annual_tax_effect / 12.0, 2)
+        monthly_cashflow_after_tax: Optional[float] = round(monthly_cashflow + (monthly_tax_effect if include_afa else 0.0), 2)
+        annual_cashflow_after_tax: Optional[float] = round(monthly_cashflow_after_tax * 12.0, 2)
+    else:
+        annual_interest = None
+        monthly_interest = None
+        annual_tax_deductions = None
+        taxable_income_vv = None
+        annual_tax_effect = None
+        monthly_tax_effect = None
+        monthly_cashflow_after_tax = None
+        annual_cashflow_after_tax = None
 
     try:
         from app.interest_service import generate_drklein_calculator_url
@@ -216,8 +225,12 @@ def calculate_cashflow(
     except Exception:
         drklein_calculator_url = f"https://www.drklein.de/bauzinsen-rechner.html?kaufpreis={int(round(price))}#construction-interest-calculator"
 
-    bank_name = drklein_quote.get("bank_name", "Dr. Klein Partnerbank") if drklein_quote else "Dr. Klein Benchmark"
-    is_live_quote = drklein_quote.get("is_live_quote", False) if drklein_quote else False
+    if no_financing_offer:
+        bank_name = (drklein_quote or {}).get("bank_name") or "Kein Finanzierungsangebot"
+        is_live_quote = False
+    else:
+        bank_name = drklein_quote.get("bank_name", "Dr. Klein Partnerbank") if drklein_quote else "Individueller Zinssatz"
+        is_live_quote = drklein_quote.get("is_live_quote", False) if drklein_quote else False
 
     return {
         "price": price,
@@ -240,7 +253,7 @@ def calculate_cashflow(
         "additional_costs": additional_costs,
         "monthly_cashflow": monthly_cashflow,
         "annual_cashflow": annual_cashflow,
-        "cashflow_tone": "cashflow-positive" if monthly_cashflow >= 0 else "cashflow-negative",
+        "cashflow_tone": "cashflow-neutral" if monthly_cashflow is None else ("cashflow-positive" if monthly_cashflow >= 0 else "cashflow-negative"),
         "gross_yield": gross_yield,
         "net_yield": net_yield,
         "cash_on_cash": cash_on_cash,
@@ -274,5 +287,7 @@ def calculate_cashflow(
         "drklein_calculator_url": drklein_calculator_url,
         "mortgage_bank_name": bank_name,
         "is_drklein_live_quote": is_live_quote,
+        "no_financing_offer": no_financing_offer,
+        "no_offer_reason": no_offer_reason,
         "rates_by_term": drklein_quote.get("rates_by_term", []) if drklein_quote else []
     }

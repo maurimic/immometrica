@@ -1126,7 +1126,7 @@
             <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <div>
                 <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Kaufpreis (€)</label>
-                <input type="number" x-model="calc.price" class="w-full text-sm font-semibold rounded-lg border border-slate-300 dark:border-slate-700 py-2 px-3 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:ring-2 focus:ring-sky-500">
+                <input type="number" x-model="calc.price" @input="scheduleTailoredRateRefresh()" class="w-full text-sm font-semibold rounded-lg border border-slate-300 dark:border-slate-700 py-2 px-3 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:ring-2 focus:ring-sky-500">
               </div>
 
               <div>
@@ -1180,29 +1180,46 @@
                   <template x-for="term in liveRates.rates_by_term" :key="term.years">
                     <button type="button" 
                             @click="setMortgageTerm(term)" 
-                            :class="Number(calc.interest_rate) === Number(term.nominal_rate) ? 'bg-sky-600 text-white font-bold shadow-xs' : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:border-sky-400'"
-                            class="px-2 py-0.5 rounded text-[11px] transition-all cursor-pointer">
-                      <span x-text="`${term.years}J: ${formatNumber(term.nominal_rate, 2)} %`"></span>
+                            :disabled="term.nominal_rate === null || term.nominal_rate === undefined"
+                            :class="(term.nominal_rate === null || term.nominal_rate === undefined)
+                              ? 'bg-slate-100 dark:bg-slate-800/50 text-slate-400 dark:text-slate-500 border border-slate-200 dark:border-slate-700 cursor-not-allowed opacity-70'
+                              : (Number(calc.interest_rate) === Number(term.nominal_rate) && !calc.no_financing_offer ? 'bg-sky-600 text-white font-bold shadow-xs cursor-pointer' : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:border-sky-400 cursor-pointer')"
+                            class="px-2 py-0.5 rounded text-[11px] transition-all">
+                      <span x-text="term.nominal_rate !== null && term.nominal_rate !== undefined ? `${term.years}J: ${formatNumber(term.nominal_rate, 2)} %` : `${term.years}J: /`"></span>
                     </button>
                   </template>
                 </div>
               </div>
 
               <!-- Tailored Object-Rate Box & Direct Dr. Klein Link (Live Kaufpreis-Zins) -->
-              <div class="p-3 bg-white dark:bg-slate-900 rounded-lg border border-sky-300 dark:border-sky-800 shadow-2xs space-y-2">
+              <div class="p-3 bg-white dark:bg-slate-900 rounded-lg border shadow-2xs space-y-2"
+                   :class="calc.no_financing_offer ? 'border-rose-300 dark:border-rose-800' : 'border-sky-300 dark:border-sky-800'">
                 <div class="flex flex-wrap items-center justify-between gap-2">
                   <div class="flex items-start sm:items-center gap-2 min-w-0 flex-1">
-                    <div class="w-7 h-7 rounded-full bg-sky-100 dark:bg-sky-950 text-sky-700 dark:text-sky-300 flex items-center justify-center font-bold text-sm shrink-0">
-                      ⚡
+                    <div class="w-7 h-7 rounded-full flex items-center justify-center font-bold text-sm shrink-0"
+                         :class="calc.no_financing_offer ? 'bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300' : 'bg-sky-100 dark:bg-sky-950 text-sky-700 dark:text-sky-300'">
+                      <span x-text="calc.no_financing_offer ? '⚠️' : '⚡'"></span>
                     </div>
                     <div class="min-w-0 flex-1">
                       <div class="flex items-center gap-1.5 flex-wrap">
                         <span class="text-xs font-bold text-slate-900 dark:text-white">Passendes Zinsniveau für diesen Kaufpreis:</span>
-                        <span class="text-xs font-black text-sky-600 dark:text-sky-400" x-text="`${formatNumber(calc.interest_rate, 2)} % p.a.`"></span>
+                        <template x-if="!calc.no_financing_offer && calc.interest_rate !== '' && calc.interest_rate !== null && Number(calc.interest_rate) > 0">
+                          <span class="text-xs font-black text-sky-600 dark:text-sky-400" x-text="`${formatNumber(calc.interest_rate, 2)} % p.a.`"></span>
+                        </template>
+                        <template x-if="calc.no_financing_offer">
+                          <span class="text-xs font-black text-rose-600 dark:text-rose-400"
+                                x-text="(calc.user_has_modified_interest && Number(calc.interest_rate) > 0) ? `/ (Kein Dr.-Klein-Angebot • manuell: ${formatNumber(calc.interest_rate, 2)} %)` : '/ — Kein Finanzierungsangebot'"></span>
+                        </template>
                       </div>
-                      <span class="text-[11px] text-slate-500 dark:text-slate-400 block mt-0.5 break-words">
-                        Ermittelt für <strong class="text-slate-700 dark:text-slate-300" x-text="formatCurrency(calc.price)"></strong> Kaufpreis &amp; <strong class="text-slate-700 dark:text-slate-300" x-text="formatCurrency(calc.result?.loan_amount || (calc.price - (calc.equity_type === 'percent' ? (calc.price * calc.equity_value / 100) : calc.equity_value)))"></strong> Darlehen (Dr. Klein Live-Schnittstelle)
-                      </span>
+                      <template x-if="!calc.no_financing_offer">
+                        <span class="text-[11px] text-slate-500 dark:text-slate-400 block mt-0.5 break-words">
+                          Ermittelt für <strong class="text-slate-700 dark:text-slate-300" x-text="formatCurrency(calc.price)"></strong> Kaufpreis &amp; <strong class="text-slate-700 dark:text-slate-300" x-text="formatCurrency(calc.result?.loan_amount || (calc.price - (calc.equity_type === 'percent' ? (calc.price * calc.equity_value / 100) : calc.equity_value)))"></strong> Darlehen (Dr. Klein Live-Schnittstelle)
+                        </span>
+                      </template>
+                      <template x-if="calc.no_financing_offer">
+                        <span class="text-[11px] text-rose-600 dark:text-rose-400 font-medium block mt-0.5 break-words"
+                              x-text="(calc.no_offer_reason || 'Für diese Anfrage liegt bei Dr. Klein kein Finanzierungsangebot vor.') + ' Bitte Eigenkapital erhöhen, Nebenkosten aus eigener Tasche zahlen oder eigenen Zinssatz eintragen.'"></span>
+                      </template>
                     </div>
                   </div>
 
@@ -1292,11 +1309,14 @@
                 <div>
                   <div class="flex items-center justify-between mb-1">
                     <label class="block text-xs font-medium text-slate-600 dark:text-slate-300">Zinssatz (% p.a.)</label>
-                    <template x-if="Number(calc.interest_rate) === Number(liveRates.default_nominal_rate)">
+                    <template x-if="!calc.no_financing_offer && Number(calc.interest_rate) === Number(liveRates.default_nominal_rate)">
                       <span class="text-[10px] text-emerald-600 dark:text-emerald-400 font-semibold">✓ Live-Zins aktiv</span>
                     </template>
+                    <template x-if="calc.no_financing_offer && !calc.user_has_modified_interest">
+                      <span class="text-[10px] text-rose-600 dark:text-rose-400 font-semibold">Kein Angebot (/)</span>
+                    </template>
                   </div>
-                  <input type="number" step="0.01" x-model="calc.interest_rate" class="w-full text-sm rounded border border-slate-300 dark:border-slate-700 py-1.5 px-2 bg-white dark:bg-slate-800 text-slate-900 dark:text-white">
+                  <input type="number" step="0.01" placeholder="/" x-model="calc.interest_rate" @input="calc.user_has_modified_interest = true" class="w-full text-sm rounded border border-slate-300 dark:border-slate-700 py-1.5 px-2 bg-white dark:bg-slate-800 text-slate-900 dark:text-white">
                 </div>
 
                 <div>
@@ -1323,7 +1343,7 @@
               <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-200 dark:border-slate-700">
                 <div>
                   <label class="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">Sanierungskosten / CaPEx (€)</label>
-                  <input type="number" x-model="calc.renovation_costs" class="w-full text-sm font-semibold rounded border border-slate-300 dark:border-slate-700 py-1.5 px-2 bg-white dark:bg-slate-800 text-slate-900 dark:text-white" placeholder="0">
+                  <input type="number" x-model="calc.renovation_costs" @input="scheduleTailoredRateRefresh()" class="w-full text-sm font-semibold rounded border border-slate-300 dark:border-slate-700 py-1.5 px-2 bg-white dark:bg-slate-800 text-slate-900 dark:text-white" placeholder="0">
                 </div>
                 <div>
                   <label class="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">Nicht umlegbare Kosten (€/M)</label>
@@ -1334,7 +1354,7 @@
                 </div>
                 <div>
                   <label class="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">Maklerprovision (%)</label>
-                  <input type="number" step="0.01" x-model="calc.commission_percent" class="w-full text-sm rounded border border-slate-300 dark:border-slate-700 py-1.5 px-2 bg-white dark:bg-slate-800 text-slate-900 dark:text-white">
+                  <input type="number" step="0.01" x-model="calc.commission_percent" @input="scheduleTailoredRateRefresh()" class="w-full text-sm rounded border border-slate-300 dark:border-slate-700 py-1.5 px-2 bg-white dark:bg-slate-800 text-slate-900 dark:text-white">
                 </div>
               </div>
             </div>
@@ -1417,15 +1437,25 @@
               <div class="space-y-6">
                 <div>
                   <span class="text-xs uppercase font-semibold tracking-wider text-slate-400 block" x-text="calc.include_afa ? 'Effektiver Cashflow nach Steuern (V+V)' : 'Monatlicher Netto-Cashflow (vor Steuern)'"></span>
-                  <div class="text-3xl sm:text-4xl font-extrabold mt-1 break-words" :class="(calc.include_afa ? calc.result.monthly_cashflow_after_tax : calc.result.monthly_cashflow) >= 0 ? 'text-emerald-400' : 'text-rose-400'"
-                       x-text="`${(calc.include_afa ? calc.result.monthly_cashflow_after_tax : calc.result.monthly_cashflow) >= 0 ? '+' : ''}${formatCurrency(calc.include_afa ? calc.result.monthly_cashflow_after_tax : calc.result.monthly_cashflow)}`">
-                  </div>
-                  <div class="text-xs text-slate-400 mt-1 flex flex-wrap items-center justify-between gap-1.5">
-                    <span x-text="`Jahres-Cashflow: ${formatCurrency(calc.include_afa ? calc.result.annual_cashflow_after_tax : calc.result.annual_cashflow)}`"></span>
-                    <template x-if="calc.include_afa">
-                      <span class="text-sky-300 font-medium" x-text="`vor Steuern: ${formatCurrency(calc.result.monthly_cashflow)}/M`"></span>
-                    </template>
-                  </div>
+                  <template x-if="!calc.result.no_financing_offer && (calc.include_afa ? calc.result.monthly_cashflow_after_tax : calc.result.monthly_cashflow) !== null">
+                    <div>
+                      <div class="text-3xl sm:text-4xl font-extrabold mt-1 break-words" :class="(calc.include_afa ? calc.result.monthly_cashflow_after_tax : calc.result.monthly_cashflow) >= 0 ? 'text-emerald-400' : 'text-rose-400'"
+                           x-text="`${(calc.include_afa ? calc.result.monthly_cashflow_after_tax : calc.result.monthly_cashflow) >= 0 ? '+' : ''}${formatCurrency(calc.include_afa ? calc.result.monthly_cashflow_after_tax : calc.result.monthly_cashflow)}`">
+                      </div>
+                      <div class="text-xs text-slate-400 mt-1 flex flex-wrap items-center justify-between gap-1.5">
+                        <span x-text="`Jahres-Cashflow: ${formatCurrency(calc.include_afa ? calc.result.annual_cashflow_after_tax : calc.result.annual_cashflow)}`"></span>
+                        <template x-if="calc.include_afa">
+                          <span class="text-sky-300 font-medium" x-text="`vor Steuern: ${formatCurrency(calc.result.monthly_cashflow)}/M`"></span>
+                        </template>
+                      </div>
+                    </div>
+                  </template>
+                  <template x-if="calc.result.no_financing_offer || (calc.include_afa ? calc.result.monthly_cashflow_after_tax : calc.result.monthly_cashflow) === null">
+                    <div class="mt-2 p-2.5 rounded-lg bg-rose-950/60 border border-rose-500/40">
+                      <div class="text-xl sm:text-2xl font-extrabold text-rose-300">/ — Kein Finanzierungsangebot</div>
+                      <p class="text-[11px] text-rose-200/90 mt-1 leading-snug" x-text="calc.result.no_offer_reason || 'Für diese Finanzierungsanfrage gibt es bei Dr. Klein kein Angebot. Eigenkapital anpassen oder manuellen Zinssatz eintragen.'"></p>
+                    </div>
+                  </template>
                 </div>
 
                 <div class="grid grid-cols-2 gap-3 sm:gap-4 py-4 border-y border-slate-700/60">
@@ -1435,11 +1465,11 @@
                   </div>
                   <div class="min-w-0">
                     <span class="text-xs text-slate-400">Eigenkapitalrendite</span>
-                    <div class="text-lg sm:text-xl font-bold text-emerald-400 break-words" x-text="formatPercent(calc.result.cash_on_cash, 1)"></div>
+                    <div class="text-lg sm:text-xl font-bold break-words" :class="calc.result.cash_on_cash !== null ? 'text-emerald-400' : 'text-slate-400'" x-text="calc.result.cash_on_cash !== null && calc.result.cash_on_cash !== undefined ? formatPercent(calc.result.cash_on_cash, 1) : '/'"></div>
                   </div>
                   <div class="min-w-0">
                     <span class="text-xs text-slate-400">Monatliche Bankrate</span>
-                    <div class="text-sm sm:text-base font-semibold break-words" x-text="formatCurrency(calc.result.monthly_rate)"></div>
+                    <div class="text-sm sm:text-base font-semibold break-words" x-text="calc.result.monthly_rate !== null && calc.result.monthly_rate !== undefined ? formatCurrency(calc.result.monthly_rate) : '/'"></div>
                   </div>
                   <div class="min-w-0">
                     <span class="text-xs text-slate-400">Kaufpreisfaktor</span>
@@ -1502,18 +1532,18 @@
                       </div>
                       <div class="flex flex-wrap justify-between gap-x-2 gap-y-0.5 pl-2 text-slate-300">
                         <span>Abzugsfähige Bankzinsen (1. Jahr):</span>
-                        <span class="font-medium text-white text-right" x-text="formatCurrency(calc.result.annual_interest)"></span>
+                        <span class="font-medium text-white text-right" x-text="calc.result.annual_interest !== null && calc.result.annual_interest !== undefined ? formatCurrency(calc.result.annual_interest) : '/'"></span>
                       </div>
                       <div class="flex flex-wrap justify-between gap-x-2 gap-y-0.5 pl-2 text-slate-300">
                         <span>Steuerliches Ergebnis (V+V):</span>
-                        <span class="font-bold text-right break-words" :class="calc.result.taxable_income_vv < 0 ? 'text-amber-300' : 'text-slate-200'" x-text="`${formatCurrency(calc.result.taxable_income_vv)} / Jahr ${calc.result.taxable_income_vv < 0 ? '(Steuerverlust)' : '(Überschuss)'}`"></span>
+                        <span class="font-bold text-right break-words" :class="calc.result.taxable_income_vv !== null && calc.result.taxable_income_vv < 0 ? 'text-amber-300' : 'text-slate-200'" x-text="calc.result.taxable_income_vv !== null && calc.result.taxable_income_vv !== undefined ? `${formatCurrency(calc.result.taxable_income_vv)} / Jahr ${calc.result.taxable_income_vv < 0 ? '(Steuerverlust)' : '(Überschuss)'}` : '/'"></span>
                       </div>
                       <div class="flex flex-wrap justify-between items-center gap-2 pl-2 font-bold bg-emerald-950/60 p-2.5 rounded-lg border border-emerald-500/40 text-emerald-300 text-xs">
                         <div>
                           <span>Monatlicher Steuereffekt:</span>
                           <span class="block text-[10px] font-normal text-emerald-400/80" x-text="`${calc.result.marginal_tax_rate}% Grenzsteuersatz`"></span>
                         </div>
-                        <span class="text-sm font-extrabold text-right break-words" x-text="`${calc.result.monthly_tax_effect >= 0 ? '+' : ''}${formatCurrency(calc.result.monthly_tax_effect)} / Monat ${calc.result.monthly_tax_effect >= 0 ? '(Erstattung)' : '(Steuerlast)'}`"></span>
+                        <span class="text-sm font-extrabold text-right break-words" x-text="calc.result.monthly_tax_effect !== null && calc.result.monthly_tax_effect !== undefined ? `${calc.result.monthly_tax_effect >= 0 ? '+' : ''}${formatCurrency(calc.result.monthly_tax_effect)} / Monat ${calc.result.monthly_tax_effect >= 0 ? '(Erstattung)' : '(Steuerlast)'}` : '/'"></span>
                       </div>
                     </div>
                   </template>
@@ -3416,7 +3446,7 @@
                         <div class="flex flex-wrap items-center justify-between gap-1 mb-1">
                           <span class="text-slate-500 dark:text-slate-400 font-medium">Cashflow (Ist vs. Mietspiegel):</span>
                           <span class="text-[10px] px-1.5 py-0.5 rounded bg-sky-50 dark:bg-sky-950/80 text-sky-700 dark:text-sky-300 font-mono border border-sky-200 dark:border-sky-800 shrink-0"
-                                x-text="`${formatPercent(selectedProperty.ai_analysis.metrics.applied_interest_rate || (liveRates ? liveRates.default_nominal_rate : 3.93), 2)} Live-Zins`"></span>
+                                x-text="selectedProperty.ai_analysis.metrics.applied_interest_rate !== null && selectedProperty.ai_analysis.metrics.applied_interest_rate !== undefined ? `${formatPercent(selectedProperty.ai_analysis.metrics.applied_interest_rate, 2)} Live-Zins` : '/ (Kein Angebot)'"></span>
                         </div>
                         <div class="flex flex-wrap items-baseline gap-1.5">
                           <span class="text-sm font-bold" :class="selectedProperty.ai_analysis.metrics.monthly_cashflow >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'" x-text="formatCurrency(selectedProperty.ai_analysis.metrics.monthly_cashflow) + '/M'"></span>
@@ -3471,11 +3501,13 @@
                           Genaue Berechnungsgrundlage:
                         </span>
                         <span class="text-[11px] text-slate-600 dark:text-slate-400 font-mono break-words"
-                              x-text="`${formatCurrency(selectedProperty.ai_analysis.metrics.current_monthly_rent > 0 ? selectedProperty.ai_analysis.metrics.current_monthly_rent : selectedProperty.ai_analysis.metrics.expected_monthly_rent, true)} Miete − ${formatCurrency(selectedProperty.ai_analysis.metrics.monthly_rate || ((selectedProperty.purchase_price * 0.8) * ((selectedProperty.ai_analysis.metrics.applied_interest_rate || 3.93) + 2.0) / 1200), true)} Bankrate − ${formatCurrency(selectedProperty.ai_analysis.metrics.additional_costs || 50, true)} ${(selectedProperty.ai_analysis.metrics.is_mfh && !selectedProperty.ai_analysis.insights.has_explicit_hausgeld) ? 'Bewirtschaftung' : 'Hausgeld'} = ${formatCurrency(selectedProperty.ai_analysis.metrics.monthly_cashflow, true)} / M`"></span>
+                              x-text="selectedProperty.ai_analysis.metrics.no_financing_offer || selectedProperty.ai_analysis.metrics.applied_interest_rate === null || selectedProperty.ai_analysis.metrics.applied_interest_rate === undefined
+                                ? `${formatCurrency(selectedProperty.ai_analysis.metrics.current_monthly_rent > 0 ? selectedProperty.ai_analysis.metrics.current_monthly_rent : selectedProperty.ai_analysis.metrics.expected_monthly_rent, true)} Miete • Bankrate: / (Kein Finanzierungsangebot von Dr. Klein)`
+                                : `${formatCurrency(selectedProperty.ai_analysis.metrics.current_monthly_rent > 0 ? selectedProperty.ai_analysis.metrics.current_monthly_rent : selectedProperty.ai_analysis.metrics.expected_monthly_rent, true)} Miete − ${formatCurrency(selectedProperty.ai_analysis.metrics.monthly_rate, true)} Bankrate − ${formatCurrency(selectedProperty.ai_analysis.metrics.additional_costs || 50, true)} ${(selectedProperty.ai_analysis.metrics.is_mfh && !selectedProperty.ai_analysis.insights.has_explicit_hausgeld) ? 'Bewirtschaftung' : 'Hausgeld'} = ${formatCurrency(selectedProperty.ai_analysis.metrics.monthly_cashflow, true)} / M`"></span>
                       </div>
                       <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] text-slate-500 dark:text-slate-400 pt-1 border-t border-slate-200/80 dark:border-slate-800/60 font-mono">
                         <div>Darlehen: <strong class="text-slate-800 dark:text-slate-200" x-text="formatCurrency(selectedProperty.ai_analysis.metrics.loan_amount || (selectedProperty.purchase_price * 0.8))"></strong> <span class="text-[9px]">(20% EK)</span></div>
-                        <div>Zinssatz (10J): <strong class="text-sky-600 dark:text-sky-300" x-text="`${formatPercent(selectedProperty.ai_analysis.metrics.applied_interest_rate || (liveRates ? liveRates.default_nominal_rate : 3.93), 2)}`"></strong> <span class="text-[9px]">(Live)</span></div>
+                        <div>Zinssatz (10J): <strong class="text-sky-600 dark:text-sky-300" x-text="selectedProperty.ai_analysis.metrics.applied_interest_rate !== null && selectedProperty.ai_analysis.metrics.applied_interest_rate !== undefined ? formatPercent(selectedProperty.ai_analysis.metrics.applied_interest_rate, 2) : '/'"></strong> <span class="text-[9px]" x-text="selectedProperty.ai_analysis.metrics.is_drklein_live_quote ? '(Live)' : '(Kein Angebot)'"></span></div>
                         <div>Tilgung: <strong class="text-slate-800 dark:text-slate-200" x-text="`${formatPercent(selectedProperty.ai_analysis.metrics.applied_repayment_rate || 2.0, 2)}`"></strong></div>
                         <div><span x-text="(selectedProperty.ai_analysis.metrics.operating_costs_label || 'Hausgeld (nicht uml.)') + ': '"></span><strong class="text-slate-800 dark:text-slate-200" x-text="formatCurrency(selectedProperty.ai_analysis.metrics.additional_costs || 50) + '/M'"></strong></div>
                       </div>
@@ -3487,10 +3519,12 @@
                           <div>
                             <span class="font-bold text-slate-800 dark:text-slate-100">
                               Dr. Klein Zins für dieses Objekt:
-                              <span class="text-sky-600 dark:text-sky-400 font-extrabold" x-text="`${formatPercent(selectedProperty.ai_analysis.metrics.applied_interest_rate || 4.64, 2)}`"></span>
+                              <span class="font-extrabold" :class="selectedProperty.ai_analysis.metrics.applied_interest_rate !== null && selectedProperty.ai_analysis.metrics.applied_interest_rate !== undefined ? 'text-sky-600 dark:text-sky-400' : 'text-rose-600 dark:text-rose-400'"
+                                    x-text="selectedProperty.ai_analysis.metrics.applied_interest_rate !== null && selectedProperty.ai_analysis.metrics.applied_interest_rate !== undefined ? formatPercent(selectedProperty.ai_analysis.metrics.applied_interest_rate, 2) : '/ (Kein Angebot)'"></span>
                             </span>
                             <div class="text-[10px] text-slate-500 dark:text-slate-400">
-                              Live-Angebot für <span x-text="formatCurrency(selectedProperty.purchase_price)"></span> Kaufpreis &amp; <span x-text="formatCurrency(selectedProperty.ai_analysis.metrics.loan_amount || (selectedProperty.purchase_price * 0.8))"></span> Kredit
+                              <span x-show="!selectedProperty.ai_analysis.metrics.no_financing_offer">Live-Angebot für <span x-text="formatCurrency(selectedProperty.purchase_price)"></span> Kaufpreis &amp; <span x-text="formatCurrency(selectedProperty.ai_analysis.metrics.loan_amount || (selectedProperty.purchase_price * 0.8))"></span> Kredit</span>
+                              <span x-show="selectedProperty.ai_analysis.metrics.no_financing_offer" class="text-rose-600 dark:text-rose-400 font-medium">Für diese Finanzierungskombination liegt bei Dr. Klein kein Angebot vor.</span>
                             </div>
                           </div>
                         </div>
@@ -3506,7 +3540,7 @@
                             <span class="text-slate-500 dark:text-slate-400 font-medium mr-1">Zinsbindungen für diesen Kaufpreis:</span>
                             <template x-for="t in selectedProperty.ai_analysis.metrics.rates_by_term" :key="t.years">
                               <span class="px-1.5 py-0.5 rounded border border-sky-300 dark:border-sky-700 bg-white dark:bg-slate-900 font-semibold text-slate-800 dark:text-slate-200">
-                                <span x-text="`${t.years}J: ${formatNumber(t.nominal_rate, 2)} %`"></span>
+                                <span x-text="t.nominal_rate !== null && t.nominal_rate !== undefined ? `${t.years}J: ${formatNumber(t.nominal_rate, 2)} %` : `${t.years}J: /`"></span>
                               </span>
                             </template>
                           </div>
@@ -3597,10 +3631,12 @@
                         <div>
                           <span class="font-bold text-slate-800 dark:text-slate-100">
                             Dr. Klein Zins für dieses Objekt:
-                            <span class="text-sky-600 dark:text-sky-400 font-extrabold" x-text="`${formatPercent(selectedProperty.ai_analysis.metrics.applied_interest_rate || 4.64, 2)}`"></span>
+                            <span class="font-extrabold" :class="selectedProperty.ai_analysis.metrics.applied_interest_rate !== null && selectedProperty.ai_analysis.metrics.applied_interest_rate !== undefined ? 'text-sky-600 dark:text-sky-400' : 'text-rose-600 dark:text-rose-400'"
+                                  x-text="selectedProperty.ai_analysis.metrics.applied_interest_rate !== null && selectedProperty.ai_analysis.metrics.applied_interest_rate !== undefined ? formatPercent(selectedProperty.ai_analysis.metrics.applied_interest_rate, 2) : '/ (Kein Angebot)'"></span>
                           </span>
                           <div class="text-[10px] text-slate-500 dark:text-slate-400">
-                            Live-Angebot für <span x-text="formatCurrency(selectedProperty.purchase_price)"></span> Kaufpreis &amp; <span x-text="formatCurrency(selectedProperty.ai_analysis.metrics.loan_amount || (selectedProperty.purchase_price * 0.8))"></span> Kredit
+                            <span x-show="!selectedProperty.ai_analysis.metrics.no_financing_offer">Live-Angebot für <span x-text="formatCurrency(selectedProperty.purchase_price)"></span> Kaufpreis &amp; <span x-text="formatCurrency(selectedProperty.ai_analysis.metrics.loan_amount || (selectedProperty.purchase_price * 0.8))"></span> Kredit</span>
+                            <span x-show="selectedProperty.ai_analysis.metrics.no_financing_offer" class="text-rose-600 dark:text-rose-400 font-medium">Für diese Finanzierungskombination liegt bei Dr. Klein kein Angebot vor.</span>
                           </div>
                         </div>
                       </div>
@@ -3616,7 +3652,7 @@
                           <span class="text-slate-500 dark:text-slate-400 font-medium mr-1">Zinsbindungen für diesen Kaufpreis:</span>
                           <template x-for="t in selectedProperty.ai_analysis.metrics.rates_by_term" :key="t.years">
                             <span class="px-1.5 py-0.5 rounded border border-sky-300 dark:border-sky-700 bg-white dark:bg-slate-900 font-semibold text-slate-800 dark:text-slate-200">
-                              <span x-text="`${t.years}J: ${formatNumber(t.nominal_rate, 2)} %`"></span>
+                              <span x-text="t.nominal_rate !== null && t.nominal_rate !== undefined ? `${t.years}J: ${formatNumber(t.nominal_rate, 2)} %` : `${t.years}J: /`"></span>
                             </span>
                           </template>
                         </div>

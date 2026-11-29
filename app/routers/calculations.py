@@ -30,7 +30,9 @@ def get_object_interest_rate(
     repayment_rate: float = Query(2.0, description="Anfängliche Tilgung in %"),
     renovation_costs: float = Query(0.0, description="Sanierungskosten in EUR"),
     commission_percent: float = Query(3.57, description="Maklerprovision in %"),
-    buy_costs_from_equity: bool = Query(True, description="Nebenkosten aus Eigenkapital zahlen")
+    buy_costs_from_equity: bool = Query(True, description="Nebenkosten aus Eigenkapital zahlen"),
+    city: Optional[str] = Query(None, description="Stadt der Immobilie"),
+    state: Optional[str] = Query(None, description="Bundesland der Immobilie")
 ):
     """
     Returns a customized Dr. Klein live mortgage quote tailored directly
@@ -46,7 +48,9 @@ def get_object_interest_rate(
         repayment_rate=repayment_rate,
         renovation_costs=renovation_costs,
         commission_percent=commission_percent,
-        buy_costs_from_equity=buy_costs_from_equity
+        buy_costs_from_equity=buy_costs_from_equity,
+        city=city,
+        state=state
     )
 
 @router.get("/states")

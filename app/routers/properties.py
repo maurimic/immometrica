@@ -1026,10 +1026,10 @@ def run_property_ai_audit(
     is_rented_val = 1 if metrics.get("is_rented", insights.get("is_rented", False)) else 0
     is_private_val = 1 if insights.get("is_private") else 0
     comm_pct_val = 0.0 if insights.get("commission_free") else float(insights.get("commission_percent", prop.get("commission_percent", 3.57)))
-    cur_rent_val = float(metrics["current_monthly_rent"])
-    exp_rent_val = float(metrics["expected_monthly_rent"])
-    gross_yield_val = float(metrics["gross_yield"])
-    cashflow_val = float(metrics["monthly_cashflow"])
+    cur_rent_val = float(metrics.get("current_monthly_rent") or 0.0)
+    exp_rent_val = float(metrics.get("expected_monthly_rent") or 0.0)
+    gross_yield_val = float(metrics.get("gross_yield") or 0.0)
+    cashflow_val = float(metrics["monthly_cashflow"]) if metrics.get("monthly_cashflow") is not None else None
 
     # Sync refined metadata extracted from exposé text & live portal geo coordinates
     new_city = insights.get("corrected_city") or prop.get("city")

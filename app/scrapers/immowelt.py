@@ -599,7 +599,7 @@ def search_immowelt_deals(
                     postal_code=extracted_plz,
                     living_space=eff_sqm
                 )
-                monthly_cashflow = cf.get("monthly_cashflow", 0.0)
+                monthly_cashflow = cf.get("monthly_cashflow")
 
                 is_private = 1 if ("provisionsfrei" in ct_lower or "privat" in ct_lower) else 0
                 comm_pct = 0.0 if is_private else 3.57
@@ -607,7 +607,7 @@ def search_immowelt_deals(
                 tags = ["Live Scraped", "Immowelt", resolved_state]
                 if gross_yield >= 5.5:
                     tags.append("Top-Rendite")
-                if monthly_cashflow > 0:
+                if monthly_cashflow is not None and monthly_cashflow > 0:
                     tags.append("Positiver Cashflow")
                 if is_private:
                     tags.append("Provisionsfrei")

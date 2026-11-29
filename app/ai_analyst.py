@@ -2300,17 +2300,21 @@ def _compute_holistic_deal_verdict(
     metrics["all_in_investment"] = round(all_in_invest, 2)
     metrics["all_in_gross_yield"] = round(all_in_gross_yield, 2)
 
-    potential_cf = float(metrics.get("potential_monthly_cashflow", metrics.get("monthly_cashflow", 0.0)) or 0.0)
-    cf_with_capex = float(metrics.get("monthly_cashflow_with_capex", potential_cf) or potential_cf)
+    raw_pot_cf = metrics.get("potential_monthly_cashflow")
+    if raw_pot_cf is None:
+        raw_pot_cf = metrics.get("monthly_cashflow")
+    potential_cf = float(raw_pot_cf) if raw_pot_cf is not None else None
+    raw_cap_cf = metrics.get("monthly_cashflow_with_capex")
+    cf_with_capex = float(raw_cap_cf) if raw_cap_cf is not None else potential_cf
     has_visual_capex = bool(capex.get("visual_capex", 0) > 0 or any(it.get("source_type") == "FOTO_BELEG" for it in capex.get("items", [])))
 
     # Economic Knockout & Severe Cashflow Guard:
     # Toxic if yield < 2.5% AND cashflow < -300 €, OR severe negative cashflow without Mietspiegel turnaround
     is_economically_toxic = (
-        (gross_yield < 2.5 and potential_cf < -300.0 and not turns_profitable_miet)
-        or (potential_cf < -750.0 and all_in_gross_yield < 3.5 and not turns_profitable_miet)
+        (gross_yield < 2.5 and (potential_cf is None or potential_cf < -300.0) and not turns_profitable_miet)
+        or (potential_cf is not None and potential_cf < -750.0 and all_in_gross_yield < 3.5 and not turns_profitable_miet)
     )
-    has_severe_negative_cf = (potential_cf < -350.0 and not turns_profitable_miet)
+    has_severe_negative_cf = (potential_cf is not None and potential_cf < -350.0 and not turns_profitable_miet)
 
     # Apply Vision / Blind-Flight / Foreclosure Uncertainty Caps
     if vision_ran and not has_interior_photos:
@@ -2333,7 +2337,10 @@ def _compute_holistic_deal_verdict(
         and len(high_risks) < 3
         and not is_economically_toxic
         and not has_severe_negative_cf
-        and (turns_profitable_miet or (cf_with_capex >= -100.0 and potential_cf >= -50.0 and all_in_gross_yield >= 4.5))
+        and (
+            turns_profitable_miet
+            or (cf_with_capex is not None and potential_cf is not None and cf_with_capex >= -100.0 and potential_cf >= -50.0 and all_in_gross_yield >= 4.5)
+        )
         and (has_visual_capex or total_capex >= 5000.0 or market_dev < -10.0)
     )
 
@@ -2468,7 +2475,7 @@ def reconcile_capex_with_images(
             base_annual_rent = float(m.get("annual_gross_rent") or 0.0) or (exp_rent * 12.0)
             if eff_invest > 0:
                 m["real_net_yield"] = round(((base_annual_rent - non_rec * 12.0) / eff_invest) * 100.0, 2)
-            if total_capex_val > 0:
+            if total_capex_val > 0 and m.get("applied_interest_rate") is not None:
                 from app.calculator import calculate_cashflow
                 cf_cap = calculate_cashflow(
                     price=price,
@@ -2482,11 +2489,11 @@ def reconcile_capex_with_images(
                     renovation_costs=total_capex_val,
                     interest_rate=m.get("applied_interest_rate"),
                 )
-                m["monthly_cashflow_with_capex"] = cf_cap.get("monthly_cashflow", m.get("monthly_cashflow", 0.0))
-                m["monthly_rate_with_capex"] = cf_cap.get("monthly_rate", m.get("monthly_rate", 0.0))
+                m["monthly_cashflow_with_capex"] = cf_cap.get("monthly_cashflow", m.get("monthly_cashflow"))
+                m["monthly_rate_with_capex"] = cf_cap.get("monthly_rate", m.get("monthly_rate"))
             else:
-                m["monthly_cashflow_with_capex"] = m.get("monthly_cashflow", 0.0)
-                m["monthly_rate_with_capex"] = m.get("monthly_rate", 0.0)
+                m["monthly_cashflow_with_capex"] = m.get("monthly_cashflow")
+                m["monthly_rate_with_capex"] = m.get("monthly_rate")
 
         verdict = _compute_holistic_deal_verdict(
             m,
@@ -2887,23 +2894,27 @@ def compute_investment_metrics(property_data: Dict[str, Any], insights: Dict[str
         additional_costs=non_rec_monthly
     )
     resolved_quote_rate = cf_data.get("interest_rate")
+    no_offer_quote = bool(cf_data.get("no_financing_offer") or resolved_quote_rate is None)
 
     # Rent variation does not change purchase price / loan volume -> reuse quote interest rate without extra HTTP requests
-    potential_cf_data = calculate_cashflow(
-        price=price,
-        rent=expected_market_rent,
-        city=city,
-        state=state,
-        postal_code=prop_plz,
-        living_space=sqm,
-        commission_percent=commission_pct,
-        additional_costs=non_rec_monthly,
-        interest_rate=resolved_quote_rate
-    )
-    potential_monthly_cashflow = potential_cf_data.get("monthly_cashflow", 0.0)
+    if resolved_quote_rate is not None:
+        potential_cf_data = calculate_cashflow(
+            price=price,
+            rent=expected_market_rent,
+            city=city,
+            state=state,
+            postal_code=prop_plz,
+            living_space=sqm,
+            commission_percent=commission_pct,
+            additional_costs=non_rec_monthly,
+            interest_rate=resolved_quote_rate
+        )
+        potential_monthly_cashflow = potential_cf_data.get("monthly_cashflow")
+    else:
+        potential_monthly_cashflow = None
 
     target_expose_cf = None
-    if target_expose_rent:
+    if target_expose_rent and resolved_quote_rate is not None:
         target_cf_data = calculate_cashflow(
             price=price,
             rent=target_expose_rent,
@@ -2922,18 +2933,21 @@ def compute_investment_metrics(property_data: Dict[str, Any], insights: Dict[str
     effective_total_investment = round(price + ancillary_costs + total_capex, 2)
 
     capex_amount = float(total_capex or 0.0)
-    cf_data_capex = calculate_cashflow(
-        price=price,
-        rent=rent_for_cf,
-        city=city,
-        state=state,
-        postal_code=prop_plz,
-        living_space=sqm,
-        commission_percent=commission_pct,
-        additional_costs=non_rec_monthly,
-        renovation_costs=capex_amount,
-        interest_rate=resolved_quote_rate if capex_amount <= 0 else None
-    ) if capex_amount > 0 else cf_data
+    if capex_amount > 0 and not no_offer_quote:
+        cf_data_capex = calculate_cashflow(
+            price=price,
+            rent=rent_for_cf,
+            city=city,
+            state=state,
+            postal_code=prop_plz,
+            living_space=sqm,
+            commission_percent=commission_pct,
+            additional_costs=non_rec_monthly,
+            renovation_costs=capex_amount,
+            interest_rate=None
+        )
+    else:
+        cf_data_capex = cf_data
 
     # Einheitliche Basis mit calculator.py: non_rec_monthly (50 €/M Standard bei ETW, bzw. 1,50 €/m² bei MFH ohne WEG)
     non_recoverable_annual = non_rec_monthly * 12.0
@@ -2956,16 +2970,28 @@ def compute_investment_metrics(property_data: Dict[str, Any], insights: Dict[str
     # 7. Mietspiegel-Rentabilitäts-Prüfung & Hebel-Analyse
     # WICHTIG: Ein Ist-vs.-Mietspiegel Hebel / Turnaround existiert NUR bei aktuell vermieteten Objekten mit Ist-Miete!
     # Bei unvermieteten / bezugsfreien Objekten gibt es keinen Altvertrag, daher wird keine Hebel-Differenz berechnet.
-    is_profitable_at_mietspiegel = bool(potential_monthly_cashflow >= 0)
+    is_profitable_at_mietspiegel = bool(potential_monthly_cashflow is not None and potential_monthly_cashflow >= 0)
 
     if is_actually_rented and rent_is_verified and current_rent > 0:
-        cur_cf = cf_data.get("monthly_cashflow", 0.0)
-        is_cf_negative = (cur_cf < 0)
-        turns_profitable = (is_cf_negative and potential_monthly_cashflow >= 0)
-        cf_delta = round(potential_monthly_cashflow - cur_cf, 2)
+        cur_cf = cf_data.get("monthly_cashflow")
+        is_cf_negative = bool(cur_cf is not None and cur_cf < 0)
+        turns_profitable = bool(is_cf_negative and potential_monthly_cashflow is not None and potential_monthly_cashflow >= 0)
+        cf_delta = round(potential_monthly_cashflow - cur_cf, 2) if (potential_monthly_cashflow is not None and cur_cf is not None) else None
         is_above_mietspiegel = (current_rent >= expected_market_rent)
 
-        if turns_profitable:
+        if cur_cf is None or potential_monthly_cashflow is None:
+            ana_status = "ABOVE_MIETSPIEGEL" if is_above_mietspiegel else "UPSIDE_EXPANSION"
+            badge_text = (
+                f"ℹ️ Mietspiegel: {fmt_de(expected_market_rent)} €/M ({fmt_signed_de(rent_upside_percent, 1)}%)"
+                if not is_above_mietspiegel
+                else f"ℹ️ Ist-Miete über Mietspiegel"
+            )
+            summary_text = (
+                f"Mietspiegel-Analyse: Die Ist-Kaltmiete beträgt {fmt_de(current_rent)} €/M (Mietspiegel: {fmt_de(expected_market_rent)} €/M, {fmt_signed_de(rent_upside_percent, 1)}%). "
+                f"Die Bruttorendite liegt bei {fmt_de(gross_yield, 2)}% (Soll: {fmt_de(potential_gross_yield, 2)}%). "
+                f"Für die Cashflow-Berechnung liegt aktuell kein Finanzierungsangebot vor."
+            )
+        elif turns_profitable:
             ana_status = "PROFITABLE_UPSIDE"
             badge_text = f"🚀 Bei Mietspiegel: {fmt_de(potential_monthly_cashflow)} €/M"
             summary_text = (
@@ -3081,19 +3107,21 @@ def compute_investment_metrics(property_data: Dict[str, Any], insights: Dict[str
         "ancillary_costs": ancillary_costs,
         "total_capex": total_capex,
         "effective_total_investment": effective_total_investment,
-        "monthly_cashflow": cf_data.get("monthly_cashflow", 0.0),
+        "monthly_cashflow": cf_data.get("monthly_cashflow"),
         "potential_monthly_cashflow": potential_monthly_cashflow,
-        "monthly_cashflow_with_capex": cf_data_capex.get("monthly_cashflow", cf_data.get("monthly_cashflow", 0.0)),
-        "monthly_rate_with_capex": cf_data_capex.get("monthly_rate", cf_data.get("monthly_rate", 0.0)),
-        "applied_interest_rate": cf_data.get("interest_rate", 3.93),
+        "monthly_cashflow_with_capex": cf_data_capex.get("monthly_cashflow", cf_data.get("monthly_cashflow")),
+        "monthly_rate_with_capex": cf_data_capex.get("monthly_rate", cf_data.get("monthly_rate")),
+        "applied_interest_rate": cf_data.get("interest_rate"),
         "applied_repayment_rate": cf_data.get("repayment_rate", 2.0),
-        "mortgage_bank_name": cf_data.get("mortgage_bank_name", "Dr. Klein Partnerbank"),
+        "mortgage_bank_name": cf_data.get("mortgage_bank_name", "Kein Finanzierungsangebot"),
         "is_drklein_live_quote": cf_data.get("is_drklein_live_quote", False),
+        "no_financing_offer": no_offer_quote,
+        "no_offer_reason": cf_data.get("no_offer_reason"),
         "drklein_calculator_url": cf_data.get("drklein_calculator_url"),
         "loan_amount": cf_data.get("loan_amount", 0.0),
-        "monthly_rate": cf_data.get("monthly_rate", 0.0),
+        "monthly_rate": cf_data.get("monthly_rate"),
         "additional_costs": cf_data.get("additional_costs", non_rec_monthly),
-        "annual_cashflow": cf_data.get("annual_cashflow", 0.0),
+        "annual_cashflow": cf_data.get("annual_cashflow"),
         "grunderwerbsteuer_rate": cf_data.get("transfer_tax_rate", 6.5),
         "is_profitable_at_mietspiegel": is_profitable_at_mietspiegel,
         "mietspiegel_analysis": mietspiegel_analysis,
@@ -3335,12 +3363,13 @@ def generate_ai_due_diligence_report(
         summary_paragraphs = []
 
         if metrics["rent_is_verified"]:
+            cf_str = f"ca. {fmt_de(metrics['monthly_cashflow'])} €" if metrics.get("monthly_cashflow") is not None else "/ (kein Finanzierungsangebot)"
             ist_paragraph = (
                 f"Das Objekt '{title}' in {city} wird zu einem Kaufpreis von {fmt_de(price)} € angeboten "
                 f"({fmt_de(metrics['price_per_sqm'])} €/m²). Das Objekt ist aktuell vermietet mit einer "
                 f"verifizierten Ist-Kaltmiete von {fmt_de(metrics['current_monthly_rent'])} € / Monat ({metrics['rent_badge']}). "
                 f"Daraus errechnet sich eine reale Ist-Bruttomietrendite von {fmt_de(metrics['gross_yield'], 2)}% "
-                f"und ein monatlicher Netto-Cashflow von ca. {fmt_de(metrics['monthly_cashflow'])} €."
+                f"und ein monatlicher Netto-Cashflow von {cf_str}."
             )
             if metrics.get("target_expose_monthly_rent"):
                 ist_paragraph += (
