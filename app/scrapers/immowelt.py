@@ -92,6 +92,30 @@ def _is_blocked_immowelt_response(resp: Optional[requests.Response]) -> bool:
     return False
 
 
+def is_scraper_quota_response(resp: Optional[requests.Response]) -> bool:
+    """Detects when a managed scraping gateway rejected a request due to exhausted credits or plan limit."""
+    if resp is None:
+        return False
+    status = getattr(resp, "status_code", 0)
+    if status == 402:
+        return True
+    if status not in (401, 403, 429):
+        return False
+    body = (getattr(resp, "text", "") or "")[:4000].lower()
+    quota_markers = (
+        "exhausted your api credits",
+        "api credits",
+        "out of credits",
+        "insufficient credits",
+        "request limit",
+        "limit reached",
+        "limit exceeded",
+        "upgrade your plan",
+        "billing page",
+    )
+    return any(marker in body for marker in quota_markers)
+
+
 BROWSER_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
@@ -191,8 +215,12 @@ def fetch_immowelt_html(url: str, timeout: float = 12.0, allow_gateway: bool = T
                 except requests.RequestException:
                     std_resp = None
 
-                if std_resp is not None and (not _is_blocked_immowelt_response(std_resp) or premium_mode == "never"):
-                    if not _is_blocked_immowelt_response(std_resp):
+                if std_resp is not None and (
+                    is_scraper_quota_response(std_resp)
+                    or not _is_blocked_immowelt_response(std_resp)
+                    or premium_mode == "never"
+                ):
+                    if not _is_blocked_immowelt_response(std_resp) and not is_scraper_quota_response(std_resp):
                         with _GATEWAY_LOCK:
                             _STANDARD_BLOCKED_UNTIL = 0.0
                     return std_resp
@@ -734,10 +762,17 @@ def _fetch_immowelt_expose_uncached(clean_url: str, allow_gateway: bool = True) 
             # Backward compatibility for 1- or 2-arg test mocks of fetch_immowelt_html
             resp = fetch_immowelt_html(clean_url, timeout=12.0)
         if resp.status_code != 200:
+            quota_hit = is_scraper_quota_response(resp)
+            err_msg = (
+                f"Scraper-Kontingent erschöpft (HTTP {resp.status_code} Gateway-Limit)."
+                if quota_hit
+                else f"Immowelt blockiert den Zugriff oder Inserat nicht erreichbar (HTTP {resp.status_code} Bot-Schutz)."
+            )
             return {
                 "success": False,
                 "status_code": resp.status_code,
-                "error": f"Immowelt blockiert den Zugriff oder Inserat nicht erreichbar (HTTP {resp.status_code} Bot-Schutz).",
+                "quota_exhausted": quota_hit,
+                "error": err_msg,
                 "title": f"Immowelt Exposé #{expose_id[:8]}",
                 "description": f"Exposé auf Immowelt: {clean_url}",
                 "portal": "Immowelt"

@@ -84,6 +84,20 @@
                     x-text="portalAlert.level === 'critical' ? 'Ausfall' : 'Warnung'"></span>
             </div>
             <p class="text-xs mt-1 text-slate-700 dark:text-slate-300 font-medium leading-relaxed break-words" x-text="portalAlert.message"></p>
+            <template x-if="portalHealth && portalHealth.scraper_quota && portalHealth.scraper_quota.checked">
+              <div class="mt-1.5 flex flex-wrap items-center gap-2 text-[11px]">
+                <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded font-semibold"
+                      :class="portalHealth.scraper_quota.quota_exhausted ? 'bg-rose-200/80 dark:bg-rose-900/70 text-rose-900 dark:text-rose-200' : 'bg-emerald-100 dark:bg-emerald-900/50 text-emerald-800 dark:text-emerald-200'">
+                  <span>Immowelt API:</span>
+                  <span x-text="portalHealth.scraper_quota.message"></span>
+                </span>
+                <template x-if="portalHealth.portals?.Immowelt?.failure_cause === 'quota_exhausted'">
+                  <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded font-semibold bg-amber-200/80 dark:bg-amber-900/60 text-amber-900 dark:text-amber-200">
+                    Diagnose: Kontingent verbraucht (kein Layout-Fehler)
+                  </span>
+                </template>
+              </div>
+            </template>
             <div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
               <span class="flex items-center gap-1">
                 <i data-lucide="bell" class="w-3 h-3 text-sky-600"></i>

@@ -93,7 +93,7 @@
                   : (portalHealth.overall === 'critical' 
                     ? 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-400 border-rose-300 dark:border-rose-800 hover:bg-rose-100' 
                     : 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-400 border-amber-300 dark:border-amber-800 hover:bg-amber-100')"
-                :title="canaryChecking ? 'Canary-Check läuft...' : 'Portal-Health-Status: Kleinanzeigen, ImmoScout24 & Immowelt. Klicken für Live-Prüfung'">
+                :title="portalHealthTooltip()">
           <span class="w-2 h-2 rounded-full shrink-0" 
                 :class="(!portalHealth || portalHealth.overall === 'healthy') ? 'bg-emerald-500' : (portalHealth.overall === 'critical' ? 'bg-rose-500 animate-ping' : 'bg-amber-500')"></span>
           <svg x-show="canaryChecking" class="w-3.5 h-3.5 animate-spin text-sky-600 dark:text-sky-400" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
@@ -103,7 +103,12 @@
           <span x-show="!canaryChecking" class="inline-flex items-center">
             <i data-lucide="activity" class="w-3.5 h-3.5"></i>
           </span>
-          <span x-text="canaryChecking ? 'Prüfe...' : ((!portalHealth || portalHealth.overall === 'healthy') ? 'Portale: OK' : (portalHealth.overall === 'critical' ? 'Portal gestört!' : 'Portal Warnung'))"></span>
+          <span x-text="canaryChecking ? 'Prüfe...' : ((!portalHealth || portalHealth.overall === 'healthy') ? 'Portale: OK' : (portalHealth.overall === 'critical' ? 'Portal gestört!' : (portalHealth.portals?.Immowelt?.quota_exhausted ? 'Immowelt: Limit!' : 'Portal Warnung')))"></span>
+          <template x-if="!canaryChecking && immoweltQuotaBadgeLabel()">
+            <span class="px-1.5 py-0.2 rounded text-[10px] font-bold"
+                  :class="portalHealth?.scraper_quota?.quota_exhausted ? 'bg-rose-200/80 dark:bg-rose-900/70 text-rose-800 dark:text-rose-200' : 'bg-slate-200/80 dark:bg-slate-700 text-slate-700 dark:text-slate-200'"
+                  x-text="immoweltQuotaBadgeLabel()"></span>
+          </template>
         </button>
 
         <!-- Bulk Delete Deactivated Deals Button (User requested) -->
@@ -164,7 +169,7 @@
         <!-- Portal Health Status Mini Dot Button -->
         <button @click="runCanaryCheck(true)" :disabled="canaryChecking"
                 class="p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 transition-colors flex items-center"
-                :title="(!portalHealth || portalHealth.overall === 'healthy') ? 'Portale: OK' : 'Portal-Warnung'">
+                :title="portalHealthTooltip()">
           <span class="w-2.5 h-2.5 rounded-full"
                 :class="(!portalHealth || portalHealth.overall === 'healthy') ? 'bg-emerald-500' : (portalHealth.overall === 'critical' ? 'bg-rose-500 animate-ping' : 'bg-amber-500')"></span>
         </button>
@@ -305,6 +310,20 @@
                     x-text="portalAlert.level === 'critical' ? 'Ausfall' : 'Warnung'"></span>
             </div>
             <p class="text-xs mt-1 text-slate-700 dark:text-slate-300 font-medium leading-relaxed break-words" x-text="portalAlert.message"></p>
+            <template x-if="portalHealth && portalHealth.scraper_quota && portalHealth.scraper_quota.checked">
+              <div class="mt-1.5 flex flex-wrap items-center gap-2 text-[11px]">
+                <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded font-semibold"
+                      :class="portalHealth.scraper_quota.quota_exhausted ? 'bg-rose-200/80 dark:bg-rose-900/70 text-rose-900 dark:text-rose-200' : 'bg-emerald-100 dark:bg-emerald-900/50 text-emerald-800 dark:text-emerald-200'">
+                  <span>Immowelt API:</span>
+                  <span x-text="portalHealth.scraper_quota.message"></span>
+                </span>
+                <template x-if="portalHealth.portals?.Immowelt?.failure_cause === 'quota_exhausted'">
+                  <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded font-semibold bg-amber-200/80 dark:bg-amber-900/60 text-amber-900 dark:text-amber-200">
+                    Diagnose: Kontingent verbraucht (kein Layout-Fehler)
+                  </span>
+                </template>
+              </div>
+            </template>
             <div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
               <span class="flex items-center gap-1">
                 <i data-lucide="bell" class="w-3 h-3 text-sky-600"></i>

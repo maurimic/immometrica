@@ -20,7 +20,8 @@ from app.portal_health import (  # noqa: E402
     run_canary_checks,
     get_portal_health_status,
     record_portal_incident,
-    dismiss_portal_alert
+    dismiss_portal_alert,
+    check_scraper_api_quota,
 )
 from app.telegram_notifier import send_system_telegram_alert  # noqa: E402
 from app.database import init_db, get_system_setting, set_system_setting  # noqa: E402
@@ -47,6 +48,7 @@ class TestPortalHealthCanary(unittest.TestCase):
         set_system_setting("portal_alert_active", "0")
         set_system_setting("portal_alert_message", "")
         set_system_setting("portal_health_overall", "healthy")
+        set_system_setting("portal_health_quota", "")
         set_system_setting("telegram_last_canary_alert", "")
         set_system_setting("telegram_last_alert_immowelt", "")
         set_system_setting("telegram_last_alert_kleinanzeigen", "")
@@ -155,6 +157,156 @@ class TestPortalHealthCanary(unittest.TestCase):
         self.assertIn("https://www.immowelt.de/expose/test-123", payload["text"])
         self.assertIn("Status aller Portale im Check", payload["text"])
         self.assertIn("https://immometrica.local", payload["text"])
+
+    def test_check_scraper_api_quota_remaining_calls_math(self):
+        fake_resp = MagicMock()
+        fake_resp.status_code = 200
+        fake_resp.json.return_value = {
+            "creditsLeft": 150,
+            "requestCount": 850,
+            "requestLimit": 1000,
+            "nextBillingDate": "2026-12-21T18:59:17.000Z",
+        }
+        secret_dummy_key = "test_secret_scraperapi_key_999"
+        with patch.dict(os.environ, {
+            "SCRAPER_API_KEY": secret_dummy_key,
+            "SCRAPING_SERVICE": "scraperapi",
+            "SCRAPER_API_ENABLED": "1",
+            "SCRAPER_PREMIUM_MODE": "fallback",
+        }):
+            with patch("app.portal_health.requests.get", return_value=fake_resp) as mock_get:
+                quota = check_scraper_api_quota(allow_in_testing=True)
+
+        mock_get.assert_called_once()
+        self.assertTrue(quota["checked"])
+        self.assertFalse(quota["quota_exhausted"])
+        self.assertEqual(quota["credits_left"], 150)
+        self.assertEqual(quota["remaining_calls_standard"], 15)
+        self.assertEqual(quota["remaining_calls_premium"], 7)
+        self.assertEqual(quota["remaining_calls_display"], "7–15")
+        self.assertEqual(quota["next_billing_date_de"], "21.12.2026")
+        self.assertNotIn(secret_dummy_key, quota["message"])
+
+    @patch("app.scrapers.kleinanzeigen.scrape_kleinanzeigen_deals")
+    @patch("app.scrapers.immoscout.search_immoscout_deals")
+    @patch("app.scrapers.immowelt.fetch_immowelt_expose")
+    @patch("app.portal_health.check_scraper_api_quota")
+    @patch("app.portal_health.send_system_telegram_alert")
+    def test_run_canary_checks_immowelt_quota_exhausted_diagnosis(
+        self, mock_tg, mock_quota, mock_iw, mock_is, mock_ka
+    ):
+        mock_ka.return_value = [{"title": "KA Wohnung", "purchase_price": 120000.0, "living_space": 60.0}]
+        mock_is.return_value = [{"title": "IS24 Wohnung", "purchase_price": 150000.0, "living_space": 70.0}]
+        mock_iw.return_value = {"success": False, "status_code": 403, "error": "Blocked"}
+        mock_quota.return_value = {
+            "configured": True,
+            "checked": True,
+            "credits_left": 0,
+            "request_count": 3660,
+            "request_limit": 1000,
+            "remaining_calls_standard": 0,
+            "remaining_calls_premium": 0,
+            "remaining_calls_display": "0",
+            "quota_exhausted": True,
+            "next_billing_date_de": "21.12.2026",
+            "status": "exhausted",
+            "message": "ScraperAPI-Kontingent erschöpft: 0 Credits / 0 Immowelt-API-Abrufe übrig",
+        }
+        mock_tg.return_value = {"success": True}
+
+        with patch.dict(os.environ, {"TESTING": "1"}):
+            res = run_canary_checks(force_notify=True)
+
+        iw = res["portals"]["Immowelt"]
+        self.assertTrue(iw["quota_exhausted"])
+        self.assertEqual(iw["failure_cause"], "quota_exhausted")
+        self.assertIn("aufgebrauchte ScraperAPI-Kontingent", iw["message"])
+        self.assertIn("kein Portal-Layout-Fehler", iw["message"])
+        self.assertIn("ScraperAPI-Kontingent erschöpft", res["alert_title"])
+        mock_tg.assert_called_once()
+        self.assertIn("Kontingent aufgebraucht", mock_tg.call_args[1]["title"])
+
+        cached = get_portal_health_status()
+        self.assertEqual(cached["scraper_quota"]["credits_left"], 0)
+        self.assertTrue(cached["scraper_quota"]["quota_exhausted"])
+
+    @patch("app.scrapers.kleinanzeigen.scrape_kleinanzeigen_deals")
+    @patch("app.scrapers.immoscout.search_immoscout_deals")
+    @patch("app.scrapers.immowelt.fetch_immowelt_expose")
+    @patch("app.portal_health.check_scraper_api_quota")
+    @patch("app.portal_health.send_system_telegram_alert")
+    def test_run_canary_checks_immowelt_portal_error_with_healthy_quota(
+        self, mock_tg, mock_quota, mock_iw, mock_is, mock_ka
+    ):
+        mock_ka.return_value = [{"title": "KA Wohnung", "purchase_price": 120000.0, "living_space": 60.0}]
+        mock_is.return_value = [{"title": "IS24 Wohnung", "purchase_price": 150000.0, "living_space": 70.0}]
+        mock_iw.return_value = {"success": False, "status_code": 422, "error": "Schema-Änderung"}
+        mock_quota.return_value = {
+            "configured": True,
+            "checked": True,
+            "credits_left": 500,
+            "request_count": 500,
+            "request_limit": 1000,
+            "remaining_calls_standard": 50,
+            "remaining_calls_premium": 25,
+            "remaining_calls_display": "25–50",
+            "quota_exhausted": False,
+            "next_billing_date_de": "21.12.2026",
+            "status": "ok",
+            "message": "Noch ca. 25–50 Immowelt-API-Abrufe übrig (500 Credits frei)",
+        }
+        mock_tg.return_value = {"success": True}
+
+        res = run_canary_checks(force_notify=True)
+        iw = res["portals"]["Immowelt"]
+        self.assertFalse(iw["quota_exhausted"])
+        self.assertEqual(iw["failure_cause"], "portal_or_layout_error")
+        self.assertIn("Portal-/Layout-Ursache", iw["message"])
+        self.assertIn("Portal-Format", mock_tg.call_args[1]["title"])
+
+    def test_immowelt_gateway_quota_response_no_premium_escalation(self):
+        from app.scrapers.immowelt import (
+            fetch_immowelt_expose,
+            reset_immowelt_gateway_state,
+        )
+
+        reset_immowelt_gateway_state()
+        direct_block = MagicMock()
+        direct_block.status_code = 403
+        direct_block.text = "<html><title>immowelt.de</title><script>captcha-delivery.com datadome</script></html>"
+
+        gw_quota = MagicMock()
+        gw_quota.status_code = 403
+        gw_quota.text = "You have exhausted your API credits. Please visit the billing page to upgrade your plan."
+
+        calls = []
+
+        def fake_get(url, **kwargs):
+            calls.append(url)
+            if "api.scraperapi.com" in url:
+                return gw_quota
+            return direct_block
+
+        try:
+            with patch.dict(os.environ, {
+                "SCRAPER_API_KEY": "dummy_test_key",
+                "SCRAPING_SERVICE": "scraperapi",
+                "SCRAPER_API_ENABLED": "1",
+                "SCRAPER_DIRECT_FIRST": "1",
+                "SCRAPER_PREMIUM_MODE": "fallback",
+                "SCRAPER_PROXY_URL": "",
+            }):
+                with patch("app.scrapers.immowelt.requests.get", side_effect=fake_get):
+                    res = fetch_immowelt_expose("https://www.immowelt.de/expose/461cd070-709d-40a9-9dc4-55fcc8111e86", use_cache=False)
+        finally:
+            reset_immowelt_gateway_state()
+
+        self.assertFalse(res["success"])
+        self.assertTrue(res["quota_exhausted"])
+        self.assertIn("Scraper-Kontingent erschöpft", res["error"])
+        # Must NOT escalate to &premium=true once gateway reports exhausted credits
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(all("premium=true" not in u for u in calls))
 
 
 if __name__ == "__main__":

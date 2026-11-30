@@ -8,17 +8,193 @@ import os
 import time
 import json
 import logging
+import requests
 from datetime import datetime, timedelta
 from app.datetime_utils import get_berlin_now, get_berlin_now_str
 from typing import Dict, Any, List, Optional
 
 from app.database import get_system_setting, set_system_setting
-from app.telegram_notifier import send_system_telegram_alert
+from app.telegram_notifier import send_system_telegram_alert, sanitize_error_message
 
 logger = logging.getLogger("immometrica.portal_health")
 
 # Standard test URL for Immowelt
 IMMOWELT_TEST_URL = "https://www.immowelt.de/expose/461cd070-709d-40a9-9dc4-55fcc8111e86"
+
+# Confirmed Immowelt credit cost on ScraperAPI (/account/urlcost)
+SCRAPERAPI_IMMOWELT_COST_STANDARD = 10
+SCRAPERAPI_IMMOWELT_COST_PREMIUM = 20
+
+
+def _fmt_de_int(val: Optional[int]) -> str:
+    if val is None:
+        return "0"
+    return f"{int(val):,}".replace(",", ".")
+
+
+def _fmt_iso_date_de(iso_str: Optional[str]) -> Optional[str]:
+    if not iso_str:
+        return None
+    try:
+        clean = str(iso_str).strip()
+        if len(clean) >= 10 and clean[4] == "-" and clean[7] == "-":
+            yyyy, mm, dd = clean[:4], clean[5:7], clean[8:10]
+            return f"{dd}.{mm}.{yyyy}"
+    except Exception:
+        pass
+    return None
+
+
+def check_scraper_api_quota(allow_in_testing: bool = False) -> Dict[str, Any]:
+    """
+    Queries ScraperAPI's 0-credit /account endpoint to check remaining credits and
+    compute remaining Immowelt API calls (10 Credits standard / 20 Credits premium).
+    Never logs or returns the API key.
+    """
+    scraper_key = (os.getenv("SCRAPER_API_KEY") or os.getenv("SCRAPING_API_KEY") or "").strip()
+    service = os.getenv("SCRAPING_SERVICE", "scraperapi").strip().lower()
+    gateway_enabled = os.getenv("SCRAPER_API_ENABLED", "1").strip().lower() not in ("0", "false", "no")
+    direct_first = os.getenv("SCRAPER_DIRECT_FIRST", "1").strip().lower() not in ("0", "false", "no")
+    premium_mode = os.getenv("SCRAPER_PREMIUM_MODE", "fallback").strip().lower()
+    proxy_url = os.getenv("SCRAPER_PROXY_URL", "").strip()
+
+    base_info: Dict[str, Any] = {
+        "configured": bool(scraper_key and gateway_enabled),
+        "service": service if (scraper_key and gateway_enabled) else ("custom_proxy" if proxy_url else "none"),
+        "checked": False,
+        "checked_at": get_berlin_now_str("%Y-%m-%d %H:%M:%S"),
+        "gateway_enabled": gateway_enabled,
+        "direct_first": direct_first,
+        "premium_mode": premium_mode,
+        "credits_left": None,
+        "request_count": None,
+        "request_limit": None,
+        "remaining_calls_standard": None,
+        "remaining_calls_premium": None,
+        "remaining_calls_display": "—",
+        "credits_per_call_standard": SCRAPERAPI_IMMOWELT_COST_STANDARD,
+        "credits_per_call_premium": SCRAPERAPI_IMMOWELT_COST_PREMIUM,
+        "quota_exhausted": False,
+        "next_billing_date": None,
+        "next_billing_date_de": None,
+        "status": "unknown",
+        "message": ""
+    }
+
+    if proxy_url and not (scraper_key and gateway_enabled):
+        base_info["status"] = "custom_proxy"
+        base_info["message"] = "Eigener Proxy konfiguriert (kein ScraperAPI-Limit)."
+        return base_info
+
+    if not scraper_key or not gateway_enabled:
+        base_info["status"] = "not_configured"
+        base_info["message"] = "Kein ScraperAPI-Gateway aktiv (nur Direktabruf mit 0 Credits)."
+        return base_info
+
+    if service != "scraperapi":
+        base_info["status"] = "unsupported_service"
+        base_info["message"] = f"Automatische Kontingent-Abfrage für {service} nicht verfügbar."
+        return base_info
+
+    if os.getenv("TESTING") == "1" and not allow_in_testing:
+        base_info["status"] = "skipped_testing"
+        base_info["message"] = "Kontingent-Abfrage im Testmodus übersprungen."
+        return base_info
+
+    try:
+        resp = requests.get(
+            "https://api.scraperapi.com/account",
+            params={"api_key": scraper_key},
+            timeout=4.0,
+        )
+        if resp.status_code == 200:
+            data = resp.json() if hasattr(resp, "json") else {}
+            req_count = int(data.get("requestCount") or 0)
+            req_limit = int(data.get("requestLimit") or 0)
+            raw_credits = data.get("creditsLeft")
+            credits_left = (
+                max(0, int(raw_credits))
+                if raw_credits is not None
+                else max(0, req_limit - req_count)
+            )
+            next_billing = data.get("nextBillingDate")
+            next_billing_de = _fmt_iso_date_de(next_billing)
+
+            calls_std = credits_left // SCRAPERAPI_IMMOWELT_COST_STANDARD
+            calls_prem = credits_left // SCRAPERAPI_IMMOWELT_COST_PREMIUM
+            quota_exhausted = credits_left < SCRAPERAPI_IMMOWELT_COST_STANDARD
+
+            if quota_exhausted:
+                rem_display = "0"
+                q_status = "exhausted"
+                reset_suffix = f", Reset: {next_billing_de}" if next_billing_de else ""
+                if credits_left == 0:
+                    msg = (
+                        f"ScraperAPI-Kontingent erschöpft: 0 Credits / 0 Immowelt-API-Abrufe übrig "
+                        f"(Verbrauch: {_fmt_de_int(req_count)} / {_fmt_de_int(req_limit)}{reset_suffix})"
+                    )
+                else:
+                    msg = (
+                        f"ScraperAPI-Restguthaben ({_fmt_de_int(credits_left)} Credits) unter 10-Credit-Minimum "
+                        f"→ 0 Immowelt-API-Abrufe übrig (Verbrauch: {_fmt_de_int(req_count)} / {_fmt_de_int(req_limit)}{reset_suffix})"
+                    )
+            else:
+                q_status = "ok" if calls_std >= 20 else "low"
+                if premium_mode == "always":
+                    rem_display = _fmt_de_int(calls_prem)
+                    rate_hint = f"Premium {SCRAPERAPI_IMMOWELT_COST_PREMIUM} Cr./Abruf"
+                elif premium_mode == "never" or calls_prem == calls_std:
+                    rem_display = _fmt_de_int(calls_std)
+                    rate_hint = f"Standard {SCRAPERAPI_IMMOWELT_COST_STANDARD} Cr./Abruf"
+                else:
+                    rem_display = f"{_fmt_de_int(calls_prem)}–{_fmt_de_int(calls_std)}"
+                    rate_hint = f"{SCRAPERAPI_IMMOWELT_COST_STANDARD}–{SCRAPERAPI_IMMOWELT_COST_PREMIUM} Cr./Abruf"
+                reset_suffix = f", Reset: {next_billing_de}" if next_billing_de else ""
+                msg = (
+                    f"Noch ca. {rem_display} Immowelt-API-Abrufe übrig "
+                    f"({_fmt_de_int(credits_left)} Credits frei, Verbrauch {_fmt_de_int(req_count)} / {_fmt_de_int(req_limit)}, {rate_hint}{reset_suffix})"
+                )
+
+            base_info.update({
+                "checked": True,
+                "credits_left": credits_left,
+                "request_count": req_count,
+                "request_limit": req_limit,
+                "remaining_calls_standard": calls_std,
+                "remaining_calls_premium": calls_prem,
+                "remaining_calls_display": rem_display,
+                "quota_exhausted": quota_exhausted,
+                "next_billing_date": next_billing,
+                "next_billing_date_de": next_billing_de,
+                "status": q_status,
+                "message": msg,
+            })
+            return base_info
+
+        if resp.status_code in (401, 403):
+            base_info.update({
+                "checked": True,
+                "quota_exhausted": resp.status_code == 403,
+                "status": "auth_error",
+                "message": f"ScraperAPI /account abgelehnt (HTTP {resp.status_code} – API-Key prüfen oder Kontingent gesperrt)."
+            })
+            return base_info
+
+        base_info.update({
+            "checked": False,
+            "status": "error",
+            "message": f"ScraperAPI /account lieferte HTTP {resp.status_code}."
+        })
+        return base_info
+    except Exception as exc:
+        safe_err = sanitize_error_message(str(exc)).replace(scraper_key, "***")
+        logger.warning(f"ScraperAPI /account check failed: {safe_err}")
+        base_info.update({
+            "checked": False,
+            "status": "error",
+            "message": f"ScraperAPI-Kontingent konnte nicht abgefragt werden ({safe_err[:120]})."
+        })
+        return base_info
 
 
 def run_canary_checks(force_notify: bool = False) -> Dict[str, Any]:
@@ -29,6 +205,7 @@ def run_canary_checks(force_notify: bool = False) -> Dict[str, Any]:
     """
     results: Dict[str, Dict[str, Any]] = {}
     now_iso = get_berlin_now_str("%Y-%m-%d %H:%M:%S")
+    scraper_quota = check_scraper_api_quota()
 
     # 1. Kleinanzeigen Check
     t0 = time.time()
@@ -142,24 +319,33 @@ def run_canary_checks(force_notify: bool = False) -> Dict[str, Any]:
             if attempt == 0:
                 time.sleep(1.5)
 
+        quota_suffix = (
+            f" | API-Kontingent: {scraper_quota['remaining_calls_display']} Abrufe übrig"
+            if scraper_quota.get("checked")
+            else ""
+        )
         elapsed = round(time.time() - t0, 2)
         if iw_res and iw_res.get("success") and float(iw_res.get("price") or 0) > 0 and float(iw_res.get("living_space") or 0) > 0:
             results["Immowelt"] = {
                 "status": "healthy",
                 "status_code": 200,
                 "latency_s": elapsed,
-                "message": f"Exposé erfolgreich ausgelesen ({iw_res.get('city')}, {iw_res.get('price'):,.0f} €, {iw_res.get('living_space')} m²).",
+                "message": f"Exposé erfolgreich ausgelesen ({iw_res.get('city')}, {iw_res.get('price'):,.0f} €, {iw_res.get('living_space')} m²).{quota_suffix}",
                 "target_url": IMMOWELT_TEST_URL,
-                "last_checked_at": now_iso
+                "last_checked_at": now_iso,
+                "failure_cause": None,
+                "quota_exhausted": False,
+                "remaining_api_calls": scraper_quota.get("remaining_calls_display")
             }
         else:
             st = iw_res.get("status_code", 400) if iw_res else 400
             err = iw_res.get("error") if iw_res else "Kaufpreis oder Wohnfläche konnten nicht extrahiert werden."
             level = "degraded" if st in [403, 429] else "critical"
+            gateway_quota_hit = bool(iw_res and iw_res.get("quota_exhausted"))
 
             # If it failed due to a bot-block (403), rate-limit (429) or dead URL (404/500), verify via single-page ETW search
             fallback_success = False
-            if st in [403, 404, 429, 500, 502, 503] and os.getenv("TESTING") != "1":
+            if st in [403, 404, 429, 500, 502, 503] and os.getenv("TESTING") != "1" and not gateway_quota_hit:
                 try:
                     fallback_deals = search_immowelt_deals(
                         city="Dortmund",
@@ -174,21 +360,65 @@ def run_canary_checks(force_notify: bool = False) -> Dict[str, Any]:
                             "status": "healthy",
                             "status_code": 200,
                             "latency_s": round(time.time() - t0, 2),
-                            "message": f"Suchlauf verifiziert ({len(valid_fallback)} Angebote intakt; Test-Exposé URL temporär nicht erreichbar).",
+                            "message": f"Suchlauf verifiziert ({len(valid_fallback)} Angebote intakt; Test-Exposé URL temporär nicht erreichbar).{quota_suffix}",
                             "target_url": IMMOWELT_TEST_URL,
-                            "last_checked_at": now_iso
+                            "last_checked_at": now_iso,
+                            "failure_cause": None,
+                            "quota_exhausted": False,
+                            "remaining_api_calls": scraper_quota.get("remaining_calls_display")
                         }
                 except Exception:
                     pass
 
             if not fallback_success:
+                account_quota_exhausted = bool(scraper_quota.get("checked") and scraper_quota.get("quota_exhausted"))
+                is_quota_failure = gateway_quota_hit or (
+                    account_quota_exhausted and st in (401, 402, 403, 429, 500, 502, 503)
+                )
+                if is_quota_failure:
+                    failure_cause = "quota_exhausted"
+                    if scraper_quota.get("checked"):
+                        reset_hint = (
+                            f", Reset am {scraper_quota['next_billing_date_de']}"
+                            if scraper_quota.get("next_billing_date_de")
+                            else ""
+                        )
+                        err = (
+                            f"Immowelt nicht erreichbar (HTTP {st} Bot-Schutz/Gateway): Ursache ist das aufgebrauchte ScraperAPI-Kontingent "
+                            f"(0 Immowelt-API-Abrufe / {_fmt_de_int(scraper_quota.get('credits_left'))} Credits übrig, "
+                            f"Verbrauch {_fmt_de_int(scraper_quota.get('request_count'))}/{_fmt_de_int(scraper_quota.get('request_limit'))}{reset_hint}) "
+                            f"— kein Portal-Layout-Fehler."
+                        )
+                    else:
+                        err = (
+                            f"Immowelt nicht erreichbar (HTTP {st}): Ursache ist das erschöpfte ScraperAPI-Kontingent "
+                            f"(0 Credits / API-Limit erreicht) — kein Portal-Layout-Fehler."
+                        )
+                elif st in (403, 429):
+                    failure_cause = "bot_protection"
+                    if scraper_quota.get("checked"):
+                        err = (
+                            f"{err} (ScraperAPI-Kontingent nicht schuld: noch {scraper_quota['remaining_calls_display']} "
+                            f"Abrufe / {_fmt_de_int(scraper_quota.get('credits_left'))} Credits übrig)"
+                        )
+                else:
+                    failure_cause = "portal_or_layout_error"
+                    if scraper_quota.get("checked"):
+                        err = (
+                            f"{err} (ScraperAPI-Kontingent OK: noch {scraper_quota['remaining_calls_display']} "
+                            f"Abrufe / {_fmt_de_int(scraper_quota.get('credits_left'))} Credits übrig → Portal-/Layout-Ursache)"
+                        )
+
                 results["Immowelt"] = {
                     "status": level,
                     "status_code": st,
                     "latency_s": elapsed,
                     "message": err,
                     "target_url": IMMOWELT_TEST_URL,
-                    "last_checked_at": now_iso
+                    "last_checked_at": now_iso,
+                    "failure_cause": failure_cause,
+                    "quota_exhausted": is_quota_failure,
+                    "remaining_api_calls": scraper_quota.get("remaining_calls_display")
                 }
     except Exception as e:
         results["Immowelt"] = {
@@ -215,13 +445,24 @@ def run_canary_checks(force_notify: bool = False) -> Dict[str, Any]:
     set_system_setting("portal_health_status", json.dumps(results))
     set_system_setting("portal_health_overall", overall)
     set_system_setting("portal_health_last_check", now_iso)
+    if scraper_quota.get("checked") or scraper_quota.get("status") != "skipped_testing":
+        set_system_setting("portal_health_quota", json.dumps(scraper_quota))
 
     if overall != "healthy":
-        alert_msg = f"Einschränkung bei Immobilienportal(en) erkannt: {'; '.join(failing_portals)}"
+        immowelt_quota_exhausted = bool(results.get("Immowelt", {}).get("quota_exhausted"))
+        if immowelt_quota_exhausted:
+            alert_title = "⚠️ ScraperAPI-Kontingent erschöpft (Immowelt nicht erreichbar)"
+            tg_title = "ScraperAPI-Kontingent aufgebraucht (Immowelt blockiert)"
+            alert_msg = f"Immowelt nicht erreichbar wegen erschöpftem ScraperAPI-Kontingent: {'; '.join(failing_portals)}"
+        else:
+            alert_title = "⚠️ Portal-Warnung: Scraper eingeschränkt"
+            tg_title = "Scraper-Anomalie / Portal-Format geändert"
+            alert_msg = f"Einschränkung bei Immobilienportal(en) erkannt: {'; '.join(failing_portals)}"
+
         set_system_setting("portal_alert_active", "1")
         set_system_setting("portal_alert_message", alert_msg)
         set_system_setting("portal_alert_level", overall)
-        set_system_setting("portal_alert_title", "⚠️ Portal-Warnung: Scraper eingeschränkt")
+        set_system_setting("portal_alert_title", alert_title)
 
         # Track consecutive failures to suppress transient single-check false-alarms
         cur_fails = 0
@@ -246,12 +487,14 @@ def run_canary_checks(force_notify: bool = False) -> Dict[str, Any]:
         failing_names = [p for p, r in results.items() if r.get("status") != "healthy"]
         failing_urls = [r.get("target_url") for p, r in results.items() if r.get("status") != "healthy" and r.get("target_url")]
         target_url_str = ", ".join(failing_urls) if failing_urls else None
+        error_details_tg = scraper_quota.get("message") if scraper_quota.get("checked") else None
 
         if should_send_tg:
             tg_res = send_system_telegram_alert(
-                title="Scraper-Anomalie / Portal-Format geändert",
+                title=tg_title,
                 message=alert_msg,
                 portal=", ".join(failing_names) if failing_names else "Unbekannt",
+                error_details=error_details_tg,
                 target_url=target_url_str,
                 portal_statuses=results,
                 level=overall
@@ -270,7 +513,9 @@ def run_canary_checks(force_notify: bool = False) -> Dict[str, Any]:
         "overall": overall,
         "last_checked_at": now_iso,
         "portals": results,
+        "scraper_quota": scraper_quota,
         "alert_active": overall != "healthy",
+        "alert_title": get_system_setting("portal_alert_title", ""),
         "alert_message": get_system_setting("portal_alert_message", ""),
         "alert_level": overall
     }
@@ -287,6 +532,14 @@ def get_portal_health_status() -> Dict[str, Any]:
             portals = json.loads(raw_status)
         except Exception:
             portals = {}
+
+    raw_quota = get_system_setting("portal_health_quota")
+    scraper_quota = None
+    if raw_quota:
+        try:
+            scraper_quota = json.loads(raw_quota)
+        except Exception:
+            scraper_quota = None
 
     overall = get_system_setting("portal_health_overall", "healthy")
     last_check = get_system_setting("portal_health_last_check")
@@ -305,6 +558,7 @@ def get_portal_health_status() -> Dict[str, Any]:
                 "ImmoScout24": {"status": "unknown", "message": "Noch nicht geprüft"},
                 "Immowelt": {"status": "unknown", "message": "Noch nicht geprüft"}
             },
+            "scraper_quota": scraper_quota,
             "alert": {
                 "active": False,
                 "title": "",
@@ -317,6 +571,7 @@ def get_portal_health_status() -> Dict[str, Any]:
         "overall": overall,
         "last_checked_at": last_check,
         "portals": portals,
+        "scraper_quota": scraper_quota,
         "alert": {
             "active": alert_active,
             "title": alert_title,

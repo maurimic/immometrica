@@ -351,11 +351,28 @@ document.addEventListener('alpine:init', () => {
       }
     },
 
+    immoweltQuotaBadgeLabel() {
+      const q = this.portalHealth && this.portalHealth.scraper_quota;
+      if (!q || !q.checked) return '';
+      if (q.quota_exhausted) return '0 API';
+      return `${q.remaining_calls_display} API`;
+    },
+
+    portalHealthTooltip() {
+      if (this.canaryChecking) return 'Canary-Check läuft...';
+      const base = 'Portal-Health-Status: Kleinanzeigen, ImmoScout24 & Immowelt. Klicken für Live-Prüfung';
+      const q = this.portalHealth && this.portalHealth.scraper_quota;
+      if (q && q.checked && q.message) {
+        return `${base} | ${q.message}`;
+      }
+      return base;
+    },
+
     async runCanaryCheck(interactive = true) {
       if (this.canaryChecking) return;
       this.canaryChecking = true;
       if (interactive) {
-        this.showToast('Canary-Prüfung aller Portale (Kleinanzeigen, ImmoScout24, Immowelt) läuft...', 'info');
+        this.showToast('Canary-Prüfung aller Portale (Kleinanzeigen, ImmoScout24, Immowelt) & API-Kontingent läuft...', 'info');
       }
       try {
         const resp = await fetch('/api/portal-health/check', { method: 'POST' });
@@ -364,13 +381,19 @@ document.addEventListener('alpine:init', () => {
           this.portalHealth = data;
           this.portalAlert = data.alert_active ? {
             active: true,
-            title: data.overall === 'critical' ? '🚨 Kritischer Portal-Ausfall' : '⚠️ Portal-Warnung: Scraper eingeschränkt',
+            title: data.alert_title || (data.overall === 'critical' ? '🚨 Kritischer Portal-Ausfall' : '⚠️ Portal-Warnung: Scraper eingeschränkt'),
             message: data.alert_message,
             level: data.overall
           } : null;
+          const q = data.scraper_quota;
+          const quotaSuffix = (q && q.checked)
+            ? (q.quota_exhausted
+                ? ' | Immowelt API: 0 Abrufe übrig (Kontingent erschöpft)'
+                : ` | Immowelt API: ca. ${q.remaining_calls_display} Abrufe (${q.credits_left} Credits) übrig`)
+            : '';
           if (interactive) {
             if (data.overall === 'healthy') {
-              this.showToast('Alle 3 Portale (Kleinanzeigen, ImmoScout24, Immowelt) sind voll erreichbar & auslesbar!', 'success');
+              this.showToast(`Alle 3 Portale (Kleinanzeigen, ImmoScout24, Immowelt) sind voll erreichbar!${quotaSuffix}`, 'success');
             } else {
               this.showToast(`Portal-Einschränkung erkannt (${data.overall}): ${data.alert_message}`, 'warning');
             }
