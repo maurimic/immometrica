@@ -89,7 +89,25 @@ async def auth_middleware(request: Request, call_next):
 
     # Public endpoints that don't require session authentication
     if (
-        path in ("/login", "/favicon.ico", "/favicon.svg", "/apple-touch-icon.png", "/docs", "/openapi.json", "/ping", "/health", "/api/health")
+        path in (
+            "/login",
+            "/manifest.webmanifest",
+            "/manifest.json",
+            "/sw.js",
+            "/icon-192.png",
+            "/icon-512.png",
+            "/icon-512-maskable.png",
+            "/icon.svg",
+            "/favicon.ico",
+            "/favicon.png",
+            "/favicon.svg",
+            "/apple-touch-icon.png",
+            "/docs",
+            "/openapi.json",
+            "/ping",
+            "/health",
+            "/api/health",
+        )
         or path.startswith("/static")
         or path.startswith("/api/auth")
         or (not path.startswith("/api/") and not path.startswith("/mcp"))
@@ -122,6 +140,96 @@ app.include_router(mcp_server.router)
 def health_check():
     return {"status": "ok", "app": "immometrica", "version": "2.0.0"}
 
+def build_pwa_manifest() -> dict:
+    """Shared Web App Manifest payload for /manifest.webmanifest and /manifest.json."""
+    return {
+        "id": "/",
+        "name": "ImmoMetrica | Immobilien finden, die sich rechnen",
+        "short_name": "ImmoMetrica",
+        "description": "Metasuche über 40+ Portale, Dealboard, Bewertung & Cashflow-Analyse",
+        "start_url": "/",
+        "scope": "/",
+        "display": "standalone",
+        "display_override": ["standalone"],
+        "orientation": "any",
+        "background_color": "#020617",
+        "theme_color": "#020617",
+        "prefer_related_applications": False,
+        "lang": "de",
+        "icons": [
+            {
+                "src": "/icon-192.png",
+                "sizes": "192x192",
+                "type": "image/png",
+                "purpose": "any",
+            },
+            {
+                "src": "/icon-512.png",
+                "sizes": "512x512",
+                "type": "image/png",
+                "purpose": "any",
+            },
+            {
+                "src": "/icon-512-maskable.png",
+                "sizes": "512x512",
+                "type": "image/png",
+                "purpose": "maskable",
+            },
+        ],
+    }
+
+
+@app.get("/manifest.webmanifest", include_in_schema=False)
+def pwa_manifest_webmanifest():
+    return JSONResponse(
+        content=build_pwa_manifest(),
+        media_type="application/manifest+json",
+        headers={"Cache-Control": "no-cache"},
+    )
+
+
+@app.get("/manifest.json", include_in_schema=False)
+def pwa_manifest_json():
+    return JSONResponse(
+        content=build_pwa_manifest(),
+        media_type="application/json",
+        headers={"Cache-Control": "no-cache"},
+    )
+
+
+@app.get("/sw.js", include_in_schema=False)
+def service_worker():
+    sw_path = os.path.join(static_dir, "sw.js")
+    return FileResponse(
+        sw_path,
+        media_type="application/javascript",
+        headers={
+            "Cache-Control": "no-cache, no-store, must-revalidate",
+            "Service-Worker-Allowed": "/",
+        },
+    )
+
+
+@app.get("/icon-192.png", include_in_schema=False)
+def icon_192():
+    return FileResponse(os.path.join(static_dir, "icon-192.png"), media_type="image/png")
+
+
+@app.get("/icon-512.png", include_in_schema=False)
+def icon_512():
+    return FileResponse(os.path.join(static_dir, "icon-512.png"), media_type="image/png")
+
+
+@app.get("/icon-512-maskable.png", include_in_schema=False)
+def icon_512_maskable():
+    return FileResponse(os.path.join(static_dir, "icon-512-maskable.png"), media_type="image/png")
+
+
+@app.get("/icon.svg", include_in_schema=False)
+def icon_svg():
+    return FileResponse(os.path.join(static_dir, "favicon.svg"), media_type="image/svg+xml")
+
+
 @app.get("/favicon.ico", include_in_schema=False)
 def favicon_ico():
     ico_path = os.path.join(static_dir, "favicon.ico")
@@ -130,10 +238,17 @@ def favicon_ico():
     svg_path = os.path.join(static_dir, "favicon.svg")
     return FileResponse(svg_path, media_type="image/svg+xml")
 
+
+@app.get("/favicon.png", include_in_schema=False)
+def favicon_png():
+    return FileResponse(os.path.join(static_dir, "icon-192.png"), media_type="image/png")
+
+
 @app.get("/favicon.svg", include_in_schema=False)
 def favicon_svg():
     svg_path = os.path.join(static_dir, "favicon.svg")
     return FileResponse(svg_path, media_type="image/svg+xml")
+
 
 @app.get("/apple-touch-icon.png", include_in_schema=False)
 def apple_touch_icon():
