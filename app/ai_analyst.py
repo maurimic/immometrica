@@ -1122,14 +1122,15 @@ Antworte AUSSCHLIESSLICH mit gültigem JSON:
 }}"""
 
 
-from app.llm_utils import clean_and_parse_llm_json as _clean_and_parse_llm_json
+from app.llm_utils import clean_and_parse_llm_json as _clean_and_parse_llm_json, get_model_chain
 
 
 def call_llm_text_analysis(
     full_description: str,
     property_data: Dict[str, Any],
     details: Optional[Dict[str, Any]] = None,
-    api_key: Optional[str] = None
+    api_key: Optional[str] = None,
+    deep_analysis: bool = False
 ) -> Optional[Dict[str, Any]]:
     """
     Synchroner Aufruf der Google Gemini / OpenAI API für semantische Text-Due-Diligence.
@@ -1144,8 +1145,8 @@ def call_llm_text_analysis(
 
     if gemini_key:
         if gemini_key.startswith("sk-"):
-            # OneProvider Dev AI Text-Modelle (spezialisiert für präzise deutschsprachige Immobilien-Due-Diligence)
-            oneprovider_models = ["claude-haiku-5-5", "gpt-6-luna", "deepseek-v4.1-flash"]
+            # OneProvider Dev AI Text-Modelle (Fast-Tier für Erst-Screening, Deep-Tier für komplexe/manuelle Deals)
+            oneprovider_models = get_model_chain("text", "oneprovider", deep=deep_analysis)
             for model in oneprovider_models:
                 try:
                     url = "https://api.oneprovider.dev/v1/chat/completions"
@@ -1198,9 +1199,9 @@ def call_llm_text_analysis(
                 except Exception as e:
                     logger.warning(f"OneProvider Text API error ({model}): {e}")
         else:
-            # Google Gemini Multimodal / Text AI (Günstige Flash-Lite-Modelle für den Regelbetrieb)
+            # Google Gemini Multimodal / Text AI (Fast-Tier vs. Deep-Tier)
             from app.network_security import sanitize_error_message
-            models = ["gemini-flash-lite-latest", "gemini-3.5-flash-lite", "gemini-flash-latest"]
+            models = get_model_chain("text", "gemini", deep=deep_analysis)
             for model in models:
                 try:
                     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
@@ -1238,44 +1239,45 @@ def call_llm_text_analysis(
                     logger.warning(f"Gemini Text API error ({model}): {sanitize_error_message(e)}")
 
     if openai_key:
-        try:
-            url = "https://api.openai.com/v1/chat/completions"
-            resp = requests.post(
-                url,
-                headers={"Authorization": f"Bearer {openai_key}", "Content-Type": "application/json"},
-                json={
-                    "model": "gpt-4o-mini",
-                    "temperature": 0.0,
-                    "messages": [
-                        {"role": "system", "content": "Du bist ein institutioneller deutscher Immobilien-Analyst. Antworte ausschließlich mit gültigem JSON."},
-                        {"role": "user", "content": prompt}
-                    ],
-                    "response_format": {"type": "json_object"}
-                },
-                timeout=25.0
-            )
-            if resp.status_code == 200:
-                res_data = resp.json()
-                text_resp = res_data["choices"][0]["message"]["content"]
-                parsed = _clean_and_parse_llm_json(text_resp)
-                if isinstance(parsed, dict):
-                    parsed["ai_provider"] = "OpenAI gpt-4o-mini Text-KI (Live API-Key)"
-                    usage = res_data.get("usage") or {}
-                    p_tok = int(usage.get("prompt_tokens") or 0)
-                    c_tok = int(usage.get("completion_tokens") or 0)
-                    t_tok = int(usage.get("total_tokens") or (p_tok + c_tok))
-                    parsed["token_usage"] = {
-                        "prompt_tokens": p_tok,
-                        "candidates_tokens": c_tok,
-                        "total_tokens": t_tok
-                    }
-                    return parsed
-            else:
+        for oa_model in get_model_chain("text", "openai", deep=deep_analysis):
+            try:
+                url = "https://api.openai.com/v1/chat/completions"
+                resp = requests.post(
+                    url,
+                    headers={"Authorization": f"Bearer {openai_key}", "Content-Type": "application/json"},
+                    json={
+                        "model": oa_model,
+                        "temperature": 0.0,
+                        "messages": [
+                            {"role": "system", "content": "Du bist ein institutioneller deutscher Immobilien-Analyst. Antworte ausschließlich mit gültigem JSON."},
+                            {"role": "user", "content": prompt}
+                        ],
+                        "response_format": {"type": "json_object"}
+                    },
+                    timeout=25.0
+                )
+                if resp.status_code == 200:
+                    res_data = resp.json()
+                    text_resp = res_data["choices"][0]["message"]["content"]
+                    parsed = _clean_and_parse_llm_json(text_resp)
+                    if isinstance(parsed, dict):
+                        parsed["ai_provider"] = f"OpenAI {oa_model} Text-KI (Live API-Key)"
+                        usage = res_data.get("usage") or {}
+                        p_tok = int(usage.get("prompt_tokens") or 0)
+                        c_tok = int(usage.get("completion_tokens") or 0)
+                        t_tok = int(usage.get("total_tokens") or (p_tok + c_tok))
+                        parsed["token_usage"] = {
+                            "prompt_tokens": p_tok,
+                            "candidates_tokens": c_tok,
+                            "total_tokens": t_tok
+                        }
+                        return parsed
+                else:
+                    from app.network_security import sanitize_error_message
+                    logger.warning(f"OpenAI Text API status {resp.status_code} ({oa_model}): {sanitize_error_message(resp.text[:160])}")
+            except Exception as e:
                 from app.network_security import sanitize_error_message
-                logger.warning(f"OpenAI Text API status {resp.status_code}: {sanitize_error_message(resp.text[:160])}")
-        except Exception as e:
-            from app.network_security import sanitize_error_message
-            logger.warning(f"OpenAI Text API error: {sanitize_error_message(e)}")
+                logger.warning(f"OpenAI Text API error ({oa_model}): {sanitize_error_message(e)}")
 
     return None
 
@@ -3138,7 +3140,8 @@ def generate_ai_due_diligence_report(
     full_description: str = "",
     details: Optional[Dict[str, Any]] = None,
     api_key: Optional[str] = None,
-    image_analysis: Optional[Dict[str, Any]] = None
+    image_analysis: Optional[Dict[str, Any]] = None,
+    deep_analysis: bool = False
 ) -> Dict[str, Any]:
     """
     Führt die ganzheitliche KI-Due-Diligence durch (Zahlen, Text & Bilder Fusion):
@@ -3237,7 +3240,7 @@ def generate_ai_due_diligence_report(
 
     # 1. Baseline deterministic parsing + optional Live LLM semantic extraction
     base_insights = extract_listing_insights(desc_clean, details or {}, property_data)
-    llm_raw = call_llm_text_analysis(desc_clean, property_data, details=details, api_key=api_key)
+    llm_raw = call_llm_text_analysis(desc_clean, property_data, details=details, api_key=api_key, deep_analysis=deep_analysis)
 
     if llm_raw:
         insights = _merge_llm_into_insights(base_insights, llm_raw, property_data)

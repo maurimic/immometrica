@@ -599,9 +599,9 @@ Antworte AUSSCHLIESSLICH mit gültigem JSON nach diesem Schema:
 """
 
     if gemini_key.startswith("sk-"):
-        # OneProvider Dev AI Vision-Modelle (OpenAI-kompatibles Format mit Base64 Image URLs)
-        # Primärmodell: claude-haiku-5-5, Fallback-Modelle: qwen3.8-flash, gpt-6-luna, gemini-3.5-flash
-        oneprovider_models = ["claude-haiku-5-5", "qwen3.8-flash", "gpt-6-luna", "gemini-3.5-flash"]
+        # OneProvider Dev AI Vision-Modelle (Deep-Vision-Tier für präzise Mängel-/CaPEx-Analyse)
+        from app.llm_utils import get_model_chain
+        oneprovider_models = get_model_chain("vision", "oneprovider", deep=True)
         user_content = [{"type": "text", "text": prompt}]
         for idx, (mime_type, b64_data) in enumerate(active_images, start=1):
             user_content.append({"type": "text", "text": f"--- Foto #{idx} ---"})
@@ -695,9 +695,10 @@ Antworte AUSSCHLIESSLICH mit gültigem JSON nach diesem Schema:
         "generationConfig": {"response_mime_type": "application/json", "temperature": 0.1}
     }
 
-    # Use supported and cost-efficient Gemini models (Lite models primary, 3.8-flash fallback)
+    # Deep-Vision-Tier: volle Flash-Modelle primär, Lite-Modelle als Fallback
     from app.network_security import sanitize_error_message
-    models = ["gemini-flash-lite-latest", "gemini-3.5-flash-lite", "gemini-3.8-flash"]
+    from app.llm_utils import get_model_chain
+    models = get_model_chain("vision", "gemini", deep=True)
     last_err = "Timeout / Verbindungsfehler"
     for model in models:
         try:
@@ -807,8 +808,9 @@ Antworte AUSSCHLIESSLICH mit gültigem JSON:
 }}"""
 
     if gemini_key.startswith("sk-"):
-        # OneProvider Dev AI Vision Batches (claude-haiku-5-5 primär)
-        oneprovider_models = ["claude-haiku-5-5", "qwen3.8-flash", "gpt-6-luna", "gemini-3.5-flash"]
+        # OneProvider Dev AI Vision Batches (Fast-Tier für Foto-Kategorisierung)
+        from app.llm_utils import get_model_chain
+        oneprovider_models = get_model_chain("vision", "oneprovider", deep=False)
         user_content = [{"type": "text", "text": prompt}]
         for p_idx, (mime_type, b64_data) in zip(expected_indices, extra_images_b64):
             user_content.append({"type": "text", "text": f"--- Foto #{p_idx} ---"})
@@ -888,7 +890,8 @@ Antworte AUSSCHLIESSLICH mit gültigem JSON:
     }
 
     from app.network_security import sanitize_error_message
-    models = ["gemini-flash-lite-latest", "gemini-3.5-flash-lite", "gemini-3.8-flash"]
+    from app.llm_utils import get_model_chain
+    models = get_model_chain("vision", "gemini", deep=False)
     for model in models:
         try:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"

@@ -960,8 +960,17 @@ def run_property_ai_audit(
             "property_updates": {}
         }
 
-    # Stufe 1: Reine Text- & Zahlen-Due-Diligence (0 Vision-Tokens, nutzt vorhandene Bilddaten falls bereits vorliegend)
-    report = generate_ai_due_diligence_report(prop, desc_clean, details=fetched_details, api_key=api_key, image_analysis=img_report)
+    # Stufe 1: Reine Text- & Zahlen-Due-Diligence (Fast-Tier für Standard-Inserate, Deep-Tier bei Re-Analyse oder komplexen Objekten)
+    from app.llm_utils import is_complex_listing_text
+    use_deep_text = bool(force_refresh or is_complex_listing_text(prop.get("title", ""), desc_clean))
+    report = generate_ai_due_diligence_report(
+        prop,
+        desc_clean,
+        details=fetched_details,
+        api_key=api_key,
+        image_analysis=img_report,
+        deep_analysis=use_deep_text,
+    )
 
     # Stufe 2: Smart Vision Gating (Prüfung: Ist die Immobilie laut Textanalyse kaufenswert / interessant?)
     text_score = float(report.get("score") or 0.0)

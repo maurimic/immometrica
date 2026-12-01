@@ -7,9 +7,65 @@ Shared LLM utilities for ImmoMetrica:
 import json
 import os
 import re
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from app.database import get_system_setting
+
+
+_MODEL_CHAINS: Dict[str, Dict[bool, Dict[str, List[str]]]] = {
+    "text": {
+        False: {
+            "oneprovider": ["claude-haiku-5-5", "gpt-6-luna", "deepseek-v4.1-flash"],
+            "gemini": ["gemini-flash-lite-latest", "gemini-3.5-flash-lite", "gemini-flash-latest"],
+            "openai": ["gpt-4o-mini"],
+        },
+        True: {
+            "oneprovider": ["gemini-3.5-flash", "claude-haiku-5-5", "gpt-6-luna", "deepseek-v4.1-flash"],
+            "gemini": ["gemini-3.8-flash", "gemini-flash-latest", "gemini-3.5-flash-lite", "gemini-flash-lite-latest"],
+            "openai": ["gpt-4o", "gpt-4o-mini"],
+        },
+    },
+    "vision": {
+        False: {
+            "oneprovider": ["claude-haiku-5-5", "qwen3.8-flash", "gpt-6-luna", "gemini-3.5-flash"],
+            "gemini": ["gemini-flash-latest", "gemini-flash-lite-latest", "gemini-3.5-flash-lite"],
+        },
+        True: {
+            "oneprovider": ["gemini-3.5-flash", "qwen3.8-flash", "claude-haiku-5-5", "gpt-6-luna"],
+            "gemini": ["gemini-3.8-flash", "gemini-flash-latest", "gemini-3.5-flash-lite", "gemini-flash-lite-latest"],
+        },
+    },
+}
+
+_COMPLEX_LISTING_KEYWORDS = (
+    "paket",
+    "mehrfamilienhaus",
+    "mfh",
+    "aufteiler",
+    "erbbaurecht",
+    "erbpacht",
+    "nießbrauch",
+    "niessbrauch",
+    "wohnrecht",
+    "sonderumlage",
+    "zwangsversteigerung",
+    "mieterliste",
+    "renditeobjekt",
+    "zinshaus",
+)
+
+
+def get_model_chain(task: str, provider: str, deep: bool = False) -> List[str]:
+    """Return ordered model fallback chain for task ('text'|'vision') and provider."""
+    task_map = _MODEL_CHAINS.get(task, _MODEL_CHAINS["text"])
+    tier_map = task_map.get(bool(deep), task_map[False])
+    return list(tier_map.get(provider, []))
+
+
+def is_complex_listing_text(title: str = "", description: str = "") -> bool:
+    """Detect complex listings (MFH, Erbbaurecht, Paket-Deals, etc.) that benefit from deep text reasoning."""
+    haystack = f"{title or ''} {description or ''}".lower()
+    return any(kw in haystack for kw in _COMPLEX_LISTING_KEYWORDS)
 
 
 def _looks_masked_or_empty(val: Optional[str]) -> bool:
