@@ -999,7 +999,12 @@ def run_property_ai_audit(
     from app.image_analyst import analyze_property_images
     if not skip_images and is_interesting and (not img_report or force_refresh):
         try:
-            img_report = analyze_property_images(prop, full_description=desc_clean, api_key=api_key)
+            img_report = analyze_property_images(
+                prop,
+                full_description=desc_clean,
+                api_key=api_key,
+                deep_analysis=use_deep_text,
+            )
             if img_report and not img_report.get("error"):
                 prop["image_analysis"] = json.dumps(img_report, ensure_ascii=False)
                 cursor.execute("UPDATE properties SET image_analysis = ? WHERE id = ?", (prop["image_analysis"], property_id))
@@ -1247,6 +1252,7 @@ def execute_property_image_analysis(
     property_id: int,
     api_key: Optional[str] = None,
     raise_on_error: bool = False,
+    deep_analysis: bool = True,
 ) -> Dict[str, Any]:
     """
     Core synchronous implementation of property image analysis.
@@ -1279,7 +1285,12 @@ def execute_property_image_analysis(
         if not api_key:
             api_key = os.getenv("ONEPROVIDER_API_KEY") or os.getenv("GEMINI_API_KEY")
 
-        img_report = analyze_property_images(prop, full_description=description, api_key=api_key)
+        img_report = analyze_property_images(
+            prop,
+            full_description=description,
+            api_key=api_key,
+            deep_analysis=deep_analysis,
+        )
 
         if isinstance(img_report, dict) and (img_report.get("error") or img_report.get("vision_failed")):
             err_detail = img_report.get("error_message") or img_report.get("vision_error") or "Fehler bei der KI-Bildanalyse"

@@ -1022,7 +1022,7 @@ Portal-Basisdaten:
 - Portal-Details (Attribute): {details_block}
 
 Vollständige Original-Beschreibung des Exposés:
-\"\"\"{full_description[:7000]}\"\"\"
+\"\"\"{full_description[:30000]}\"\"\"
 
 STRENGE REGELN FÜR DIE EXTRAKTION:
 1. MEHRFAMILIENHÄUSER (MFH), PAKET-DEALS & EINZELWOHNUNGEN:

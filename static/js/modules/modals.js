@@ -687,6 +687,27 @@ E-Mail: ${this.offerData.buyerEmail}`;
     }
   },
 
+  formatCapexCategory(rawCategory) {
+    const map = {
+      bathroom: 'Bad & Sanitär',
+      bath: 'Bad & Sanitär',
+      kitchen: 'Küche & EBK',
+      flooring: 'Böden & Beläge',
+      floor: 'Böden & Beläge',
+      windows: 'Fenster & Dämmung',
+      window: 'Fenster & Dämmung',
+      heating_electrics: 'Elektrik & Heizung',
+      heating: 'Elektrik & Heizung',
+      electrics: 'Elektrik & Heizung',
+      walls_substance: 'Wände & Bausubstanz',
+      walls: 'Wände & Bausubstanz',
+      substance: 'Wände & Bausubstanz'
+    };
+    const raw = String(rawCategory || '').trim();
+    const key = raw.toLowerCase().replace(/[\s,]+/g, '_');
+    return map[raw.toLowerCase()] || map[key] || raw || 'Sonstiges';
+  },
+
   async addPropertyNote() {
     if (!this.selectedProperty || !this.selectedProperty.id) return;
     const text = (this.newNoteText || '').trim();

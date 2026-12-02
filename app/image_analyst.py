@@ -459,8 +459,70 @@ from app.llm_utils import (
 )
 
 
+_CAPEX_CATEGORY_MAP: Dict[str, str] = {
+    "bathroom": "Bad & Sanitär",
+    "bath": "Bad & Sanitär",
+    "bad": "Bad & Sanitär",
+    "sanitär": "Bad & Sanitär",
+    "bad & sanitär": "Bad & Sanitär",
+    "kitchen": "Küche & EBK",
+    "ebk": "Küche & EBK",
+    "küche": "Küche & EBK",
+    "küche & ebk": "Küche & EBK",
+    "flooring": "Böden & Beläge",
+    "floor": "Böden & Beläge",
+    "boden": "Böden & Beläge",
+    "böden": "Böden & Beläge",
+    "böden & beläge": "Böden & Beläge",
+    "windows": "Fenster & Dämmung",
+    "window": "Fenster & Dämmung",
+    "fenster": "Fenster & Dämmung",
+    "fenster & dämmung": "Fenster & Dämmung",
+    "heating_electrics": "Elektrik & Heizung",
+    "heating": "Elektrik & Heizung",
+    "electrics": "Elektrik & Heizung",
+    "elektrik": "Elektrik & Heizung",
+    "heizung": "Elektrik & Heizung",
+    "elektrik & heizung": "Elektrik & Heizung",
+    "walls_substance": "Wände & Bausubstanz",
+    "walls": "Wände & Bausubstanz",
+    "substance": "Wände & Bausubstanz",
+    "walls & substance": "Wände & Bausubstanz",
+    "wände": "Wände & Bausubstanz",
+    "bausubstanz": "Wände & Bausubstanz",
+    "wände & bausubstanz": "Wände & Bausubstanz",
+    "maler": "Wände & Bausubstanz",
+}
+
+
+def normalize_capex_category(raw_category: Any, title: str = "", description: str = "") -> str:
+    """Normalizes English schema keys and free-form model categories into canonical German trade labels."""
+    raw = str(raw_category or "").strip()
+    key = re.sub(r"\s+", " ", raw.lower().replace(",", " "))
+    if key in _CAPEX_CATEGORY_MAP:
+        return _CAPEX_CATEGORY_MAP[key]
+    if raw.lower() in _CAPEX_CATEGORY_MAP:
+        return _CAPEX_CATEGORY_MAP[raw.lower()]
+
+    combined = f"{raw} {title} {description}".lower()
+    if any(w in combined for w in ("bathroom", "bad", "sanitär", "dusche", "wanne", "wc")):
+        return "Bad & Sanitär"
+    if any(w in combined for w in ("kitchen", "küche", "ebk", "einbauküche")):
+        return "Küche & EBK"
+    if any(w in combined for w in ("flooring", "floor", "boden", "böden", "teppich", "laminat", "parkett", "vinyl")):
+        return "Böden & Beläge"
+    if any(w in combined for w in ("window", "fenster", "verglasung", "dämmung", "rollladen")):
+        return "Fenster & Dämmung"
+    if any(w in combined for w in ("heating", "electric", "elektrik", "heizung", "heizkörper", "sicherung")):
+        return "Elektrik & Heizung"
+    if any(w in combined for w in ("walls_substance", "walls", "substance", "wand", "wände", "maler", "tapete", "schimmel", "bausubstanz", "feucht")):
+        return "Wände & Bausubstanz"
+
+    return raw or "Sonstiges"
+
+
 def sanitize_image_report_tags(img_report: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    """Normalizes analyzed_photos tags & AI-staging flags in place for a parsed image_analysis dict."""
+    """Normalizes analyzed_photos tags, AI-staging flags, and visual CaPEx categories in place."""
     if isinstance(img_report, dict):
         for p in (img_report.get("analyzed_photos") or []):
             if isinstance(p, dict):
@@ -477,64 +539,115 @@ def sanitize_image_report_tags(img_report: Optional[Dict[str, Any]]) -> Optional
                     p.get("findings", []),
                     is_blueprint=bool(p.get("is_blueprint", False)),
                 )
+        for v_item in (img_report.get("visual_capex_items") or []):
+            if isinstance(v_item, dict):
+                v_item["category"] = normalize_capex_category(
+                    v_item.get("category"),
+                    str(v_item.get("title") or ""),
+                    str(v_item.get("description") or ""),
+                )
     return img_report
 
 
 def call_gemini_vision(
-    images_base64: List[Tuple[str, str]], 
-    property_data: Dict[str, Any], 
+    images_base64: List[Tuple[str, str]],
+    property_data: Dict[str, Any],
     full_description: str = "",
-    api_key: Optional[str] = None
+    api_key: Optional[str] = None,
+    deep_analysis: bool = True,
+    phase1_photos: Optional[List[Dict[str, Any]]] = None,
+    photo_indices: Optional[List[int]] = None,
 ) -> Optional[Dict[str, Any]]:
     """
-    Sendet bis zu 8 Primärfotos an Google Gemini Flash Vision für eine professionelle
-    multimodale Bausachverständigen-Prüfung, Trade-Kosten-Kalkulation und Einzelfotobeschreibung.
+    Phase-3-Vision-Gesamtbewertung: Prüft bis zu 10 echte Schlüsselbilder (ohne KI-Staging/Pläne)
+    zusammen mit dem vollständigen Phase-1-Foto-Inventar aller Galeriebilder für eine
+    widerspruchsfreie Bausachverständigen-Bewertung und CaPEx-Kalkulation.
     """
     gemini_key = get_resolved_gemini_key(api_key)
     if not gemini_key or not images_base64:
         return None
 
-    # Limit primary call to at most 8 images to prevent generation timeouts (>90s)
-    active_images = images_base64[:8]
+    active_images = images_base64[:10]
+    active_indices = (
+        list(photo_indices[:len(active_images)])
+        if photo_indices and len(photo_indices) >= len(active_images)
+        else list(range(1, len(active_images) + 1))
+    )
     prop_type_str = str(property_data.get("property_type") or "")
     mfh_hint = ""
     if "mehrfamilien" in prop_type_str.lower() or "dreifamilien" in prop_type_str.lower() or "zweifamilien" in prop_type_str.lower() or float(property_data.get("living_space") or 0) >= 160:
         mfh_hint = (
             "\n   - MEHRFAMILIENHAUS / MEHRERE EINHEITEN: Falls Objektart oder Beschreibung mehrere Wohneinheiten nennen "
-            "(z. B. Drei-/Mehrfamilienhaus), kalkuliere CaPEx für Bäder, Elektrik, Böden/Maler und ggf. Küchen konsequent für ALLE Einheiten!"
+            "(z. B. Drei-/Mehrfamilienhaus, WGH), kalkuliere CaPEx für Bäder, Elektrik, Böden/Maler und ggf. Küchen konsequent für ALLE Einheiten "
+            "und trenne klar zwischen sichtbaren Fotobelegen und Hochrechnung auf nicht fotografierte Einheiten!"
+        )
+
+    phase1_block = ""
+    classification_instruction = f"Klassifiziere und beschreibe JEDES der beigefügten Fotos ({', '.join(f'#{i}' for i in active_indices)}) einzeln der Reihe nach."
+    if phase1_photos:
+        lines = []
+        n_real_int = 0
+        n_bp = 0
+        n_ai = 0
+        for p in phase1_photos:
+            p_idx = p.get("index")
+            p_tag = p.get("tag") or "📷 Exposé-Foto"
+            p_desc = str(p.get("description") or "").strip()[:140]
+            flags = []
+            if p.get("is_blueprint"):
+                flags.append("PLAN")
+                n_bp += 1
+            if p.get("is_ai_generated"):
+                flags.append("KI-STAGING")
+                n_ai += 1
+            if _is_real_interior_photo(p):
+                n_real_int += 1
+            flag_str = f" [{' / '.join(flags)}]" if flags else ""
+            lines.append(f"- Foto #{p_idx} ({p_tag}{flag_str}): {p_desc}")
+        phase1_block = (
+            f"\nVOLLSTÄNDIGES PHASE-1-PROTOKOLL ALLER {len(phase1_photos)} GALERIEBILDER "
+            f"({n_real_int} reale Innenraumfotos, {n_bp} Pläne/Grundrisse, {n_ai} KI-Visualisierungen):\n"
+            + "\n".join(lines[:40])
+            + "\nWICHTIG ZUM GESAMTPROTOKOLL: Die als echte Innenräume erkannten Fotos sind TEIL DIESER IMMOBILIE – "
+            "behaupte NIEMALS 'keine Innenraumfotos' oder 'nicht abgebildet', wenn ein Raum im Phase-1-Protokoll oder in den beigefügten Fotos dokumentiert ist!\n"
+        )
+        classification_instruction = (
+            "Alle Fotos wurden bereits in Phase 1 einzeln beschrieben. Du kannst `photo_classifications` als `[]` leer lassen "
+            "und dich komplett auf die Zustandsbewertung (`categories`, `visual_capex_items`, `investor_summary`) konzentrieren."
         )
 
     prompt = f"""Du bist ein DEKRA-zertifizierter Bausachverständiger und Immobilien-Due-Diligence-Auditor in Deutschland.
-Analysiere die beigefügten Fotos der Immobilie '{property_data.get('title')}' ({prop_type_str or 'Immobilie'}) in {property_data.get('city')} (Baujahr {property_data.get('year_built', 'k.A.')}, {property_data.get('living_space', 50)} m² Wohnfläche).
+Analysiere die beigefügten Schlüssel-Fotos ({', '.join(f'#{i}' for i in active_indices)}) der Immobilie '{property_data.get('title')}' ({prop_type_str or 'Immobilie'}) in {property_data.get('city')} (Baujahr {property_data.get('year_built', 'k.A.')}, {property_data.get('living_space', 50)} m² Wohnfläche).
 
 Objektbeschreibung des Verkäufers:
-\"\"\"{full_description[:2000]}\"\"\"
-
+\"\"\"{full_description[:4000]}\"\"\"
+{phase1_block}
 WICHTIGE PRÜFKRITERIEN:
 0. KI-GENERIERTE BILDER, MUSTERFOTOS & VIRTUAL STAGING STRIKT AUSSCHLIESSEN (EXTREM WICHTIG!):
    - Prüfe bei jedem Foto kritisch, ob es sich um eine KI-generierte Visualisierung, Virtual Staging, digitale Möblierung, ein fiktives Einrichtungsbeispiel, ein Musterfoto ohne Objektbezug oder eine Werbegrafik handelt (oft daran erkennbar, dass derselbe leere Raum auf einem anderen Foto leer ist und hier plötzlich virtuell mit Küche/Möbeln dargestellt wird, oder an Hinweisen wie "Virtual Staging", "Visualisierung", "Einrichtungsbeispiel", "KI-generiert", "Musterfoto").
    - Setze bei solchen Bildern zwingend `"is_ai_generated": true` (der Raum-`tag` wie z. B. `"🍳 Küche / EBK"` oder `"🛋️ Wohnbereich / Wohnzimmer"` darf zur besseren Orientierung beibehalten werden, das Bild gilt aber durch `is_ai_generated: true` nicht als realer Zustand).
    - Solche KI-/Muster-/Staging-Bilder zeigen NICHT den realen Ist-Zustand! Sie dürfen NIEMALS für Zustandsnoten (`categories`, `overall_visual_score`) oder als Entlastung für Bauteile (weder als vorhandene Einbauküche noch als intakte Fenster/Fassade mit 0 € CaPEx!) herangezogen werden. Wenn das echte Foto der Küche leer ist und nur das KI-Bild eine Einbauküche zeigt, gilt die EBK als NICHT vorhanden (volle Kosten für neue EBK ansetzen!).{mfh_hint}
-1. Prüfe zuerst, ob es sich um echte Innenraumfotos oder um Bauzeichnungen / Grundrisse / Pläne handelt.
-2. Wenn nur Bauzeichnungen/Pläne vorliegen: Gib in 'notice' an, dass keine Innenraumfotos vorliegen, und leite den Zustand/CaPEx aus der Objektbeschreibung ab (z.B. wenn Verkäufer 'Renovieren!!!!' oder Sanierungsstau angibt).
+1. Prüfe anhand der beigefügten Schlüssel-Fotos UND des Phase-1-Protokolls, ob echte Innenraumfotos vorliegen.
+2. Wenn nur Bauzeichnungen/Pläne/Außenfotos vorliegen: Gib in 'notice' an, dass keine Innenraumfotos vorliegen, und leite den Zustand/CaPEx aus der Objektbeschreibung ab (z.B. wenn Verkäufer 'Renovieren!!!!' oder Sanierungsstau angibt).
 3. Untersuche den visuellen IST-Zustand folgender 6 Bauteile auf den Fotos:
    - Badezimmer & Sanitär (Fliesenalter, Zustand Dusche/Wanne/WC, Fugen, Armaturen)
    - Küche & EBK (Vorhandensein EBK, Zustand Fronten/Arbeitsplatte, Gerätealter)
    - Böden (Material z.B. Parkett/Laminat/Fliesen, Trittspuren, Kratzer)
    - Fenster & Dämmung (Rahmen z.B. Kunststoff/Holz, Isolierverglasung, Rollläden)
-   - Elektrik & Heizung (Heizkörpertyp z.B. modern Flachheizkörper vs. alt Gussrippen, Schalterprogramm)
+   - Elektrik & Heizung (Heizkörpertyp z.B. modern Flachheizkörper vs. alt Gussrippen, Schalterprogramm, Zählerschrank)
    - Wände & Decken (Malerbedarf, Risse, Feuchtigkeits-/Schimmelhinweise, Tapeten)
 4. Kalkuliere realistische deutsche Handwerkerkosten (CaPEx) nach BKI-Standard für notwendige Modernisierungen vor Neuvermietung.
 5. QUELLENANGABE & BILDBELEGE FÜR JEDES CaPEx-GEWERK (SEHR WICHTIG!):
    - Prüfe kritisch: Welche Modernisierungskosten sind TATSÄCHLICH auf den Fotos sichtbar, und welche wären reine Baujahrs-/Sicherheitsmutmaßung?
    - Wenn Fenster auf den Fotos augenscheinlich intakte weiße/moderne Kunststoff-Isolierfenster sind -> setze `categories.windows.cost = 0.0` und füge KEINE Fenstermodernisierung zu `visual_capex_items` hinzu!
    - Gib bei JEDEM Eintrag in `visual_capex_items` zwingend an:
-     * `source_type`: `"FOTO_BELEG"` (nur wenn Mangel/Altbestand konkret auf beigefügtem Foto erkennbar ist, z. B. altes Bad, alte Fliesen, alter Sicherungskasten, Gussrippen-Heizkörper, Holzdecke, abgewohnter Boden) ODER `"BAUJAHR_MUTMASSUNG"` (wenn das Bauteil — z. B. Sicherungskasten, verdeckte Steigleitungen, nicht fotografierte Räume — auf KEINEM Foto sichtbar ist und nur wegen des Baujahrs vorsorglich angenommen wird).
-     * `photo_indices`: Array der 1-basierten Fotonummern, auf denen der Zustand wirklich zu sehen ist (z. B. `[4]` oder `[2, 5]`). Setze `[]`, wenn es nicht auf Fotos sichtbar ist (`BAUJAHR_MUTMASSUNG`).
-     * `evidence_source`: Prägnante deutsche Begründung mit konkretem Bildbezug, z. B. `"📸 Beobachtet auf Foto #4: Sichtbar älteres Badezimmer mit beigen Fliesen und Stand-WC."` oder `"⚠️ Baujahrs-Mutmaßung (nicht auf Fotos sichtbar): Kein Sicherungskasten/Unterverteilung im Bildmaterial erkennbar."`
+     * `source_type`: `"FOTO_BELEG"` (nur wenn Mangel/Altbestand konkret auf beigefügtem Foto oder im Phase-1-Protokoll erkennbar ist) ODER `"BAUJAHR_MUTMASSUNG"` (wenn das Bauteil auf KEINEM Foto sichtbar ist und nur wegen des Baujahrs vorsorglich angenommen wird).
+     * `photo_indices`: Array der 1-basierten Fotonummern aus der Gesamtgalerie (z. B. `[18]` oder `[19, 20]`). Setze `[]`, wenn es nicht auf Fotos sichtbar ist (`BAUJAHR_MUTMASSUNG`).
+     * `evidence_source`: Prägnante deutsche Begründung mit konkretem Bildbezug, z. B. `"📸 Beobachtet auf Foto #18: Sichtbar älteres Badezimmer mit beigen Fliesen."` oder `"⚠️ Baujahrs-Mutmaßung (nicht auf Fotos sichtbar): Keine Unterverteilung im Bildmaterial erkennbar."`
+     * `category`: Zwingend EINER dieser 6 deutschen Begriffe (niemals englische Keys): `"Bad & Sanitär"`, `"Küche & EBK"`, `"Böden & Beläge"`, `"Fenster & Dämmung"`, `"Elektrik & Heizung"`, `"Wände & Bausubstanz"`.
 
-Klassifiziere und beschreibe JEDES der beigefügten Fotos 1 bis {len(active_images)} einzeln der Reihe nach.
-WICHTIG ZUR LÄNGE: Halte das gesamte JSON kompakt und prägnant. Beschreibungen maximal 1-2 Sätze pro Foto. investor_summary maximal 2 prägnante Sätze. visual_capex_items maximal die wichtigsten 5 Gewerke. Vermeide ausschweifende Texte, damit die Antwort vollständig bleibt.
+{classification_instruction}
+WICHTIG ZUR LÄNGE: Halte das gesamte JSON kompakt und prägnant. investor_summary maximal 2-3 prägnante Sätze. visual_capex_items maximal die wichtigsten 6 Gewerke. Vermeide ausschweifende Texte, damit die Antwort vollständig bleibt.
 WICHTIG: Erkenne genau, was auf jedem Foto zu sehen ist, und wähle die präzise Kategorie als `tag`:
 - 🌿 Balkon / Loggia (Balkon, Loggia, Dachterrasse, Freisitz, Balkonaustritt)
 - 🏢 Fassade / Außenansicht (Mehrfamilienhaus von außen, Straßenansicht, Gebäudeansicht)
@@ -545,7 +658,7 @@ WICHTIG: Erkenne genau, was auf jedem Foto zu sehen ist, und wähle die präzise
 - 🛁 Badezimmer & Sanitär (Wanne, Dusche, Fliesen, WC, Gäste-WC)
 - 🍳 Küche / EBK (Küchenzeile, Einbauküche, Geräte)
 - 🚪 Flur / Eingangsbereich (Wohnungseingang, Flur, Diele, Treppenhaus, Aufzugstür)
-- 📦 Keller / Abstellraum (Kellerabteil, Dachboden, Hauswirtschaftsraum)
+- 📦 Keller / Abstellraum (Kellerabteil, Dachboden, Hauswirtschaftsraum, Zählerschrank)
 - 🚗 Garage / Tiefgarage (Garagenstellplatz, Duplex, Tiefgarage)
 - 📐 Bauzeichnung / Grundriss (Architekturplan, schematische Raumaufteilung)
 - 🗺️ Lageplan / Umgebungskarte (Stadtplanausschnitt)
@@ -558,17 +671,7 @@ Antworte AUSSCHLIESSLICH mit gültigem JSON nach diesem Schema:
   "overall_visual_score": Zahl von 1.0 bis 10.0,
   "condition_rating": "SEHR_GEPFLEGT" / "GEPFLEGT" / "MODERNISIERUNGSBEDARF" / "RENOVIERUNGSBEDUERFTIG",
   "condition_label": "Prägnante 1-Zeilen Zustandsbewertung mit Ampel-Emoji",
-  "photo_classifications": [
-    {{
-      "index": 1,
-      "tag": "🏢 Fassade / Außenansicht",
-      "description": "Prägnante, genaue Beschreibung von Foto 1...",
-      "quality_score": 8.0,
-      "is_blueprint": false,
-      "is_ai_generated": false,
-      "findings": ["Merkmal 1", "Merkmal 2"]
-    }}
-  ],
+  "photo_classifications": [],
   "categories": {{
     "bathroom": {{"score": 7.5, "status": "Solide", "findings": "...", "cost": 0.0}},
     "kitchen": {{"score": 8.0, "status": "Gepflegt", "findings": "...", "cost": 0.0}},
@@ -584,12 +687,12 @@ Antworte AUSSCHLIESSLICH mit gültigem JSON nach diesem Schema:
   "visual_capex_items": [
     {{
       "title": "Gewerk-Name",
-      "category": "Kategorie",
+      "category": "Bad & Sanitär | Küche & EBK | Böden & Beläge | Fenster & Dämmung | Elektrik & Heizung | Wände & Bausubstanz",
       "urgency": "Sofort/Mittelfristig/Optional",
       "cost": 2500.0,
       "source_type": "FOTO_BELEG",
-      "photo_indices": [4],
-      "evidence_source": "📸 Sichtbar auf Foto #4: Konkreter visueller Befund am Bauteil.",
+      "photo_indices": [{active_indices[0]}],
+      "evidence_source": "📸 Sichtbar auf Foto #{active_indices[0]}: Konkreter visueller Befund am Bauteil.",
       "description": "Warum nötig..."
     }}
   ],
@@ -599,11 +702,11 @@ Antworte AUSSCHLIESSLICH mit gültigem JSON nach diesem Schema:
 """
 
     if gemini_key.startswith("sk-"):
-        # OneProvider Dev AI Vision-Modelle (Deep-Vision-Tier für präzise Mängel-/CaPEx-Analyse)
+        # OneProvider Dev AI Vision-Modelle (Fast-Tier im Erstlauf, Deep-Vision-Tier im Deep-Audit)
         from app.llm_utils import get_model_chain, post_oneprovider_chat
-        oneprovider_models = get_model_chain("vision", "oneprovider", deep=True)
+        oneprovider_models = get_model_chain("vision", "oneprovider", deep=deep_analysis)
         user_content = [{"type": "text", "text": prompt}]
-        for idx, (mime_type, b64_data) in enumerate(active_images, start=1):
+        for idx, (mime_type, b64_data) in zip(active_indices, active_images):
             user_content.append({"type": "text", "text": f"--- Foto #{idx} ---"})
             user_content.append({
                 "type": "image_url",
@@ -666,7 +769,7 @@ Antworte AUSSCHLIESSLICH mit gültigem JSON nach diesem Schema:
 
     # Google Gemini Vision API
     parts = [{"text": prompt}]
-    for idx, (mime_type, b64_data) in enumerate(active_images, start=1):
+    for idx, (mime_type, b64_data) in zip(active_indices, active_images):
         parts.append({"text": f"--- Foto #{idx} ---"})
         parts.append({
             "inline_data": {
@@ -680,10 +783,10 @@ Antworte AUSSCHLIESSLICH mit gültigem JSON nach diesem Schema:
         "generationConfig": {"response_mime_type": "application/json", "temperature": 0.1}
     }
 
-    # Deep-Vision-Tier: volle Flash-Modelle primär, Lite-Modelle als Fallback
+    # Deep-Vision-Tier vs. Fast-Tier
     from app.network_security import sanitize_error_message
     from app.llm_utils import get_model_chain
-    models = get_model_chain("vision", "gemini", deep=True)
+    models = get_model_chain("vision", "gemini", deep=deep_analysis)
     last_err = "Timeout / Verbindungsfehler"
     for model in models:
         try:
@@ -1005,12 +1108,173 @@ def select_key_investment_photos(image_urls: List[str], max_photos: int = 5) -> 
 # 5. DETERMINISTISCHE DEUTSCHE IMMOBILIEN-VISION & BKI-ENGINE
 # ==============================================================================
 
+_NON_INTERIOR_TAGS = {
+    "🏢 Fassade / Außenansicht",
+    "🌳 Garten / Hof / Außenanlagen",
+    "🌳 Weitblick / Ausblick",
+    "🌿 Balkon / Loggia",
+    "🚗 Garage / Tiefgarage",
+    "📐 Bauzeichnung / Grundriss",
+    "🗺️ Lageplan / Umgebungskarte",
+    "🤖 KI-Visualisierung (Virtual Staging)",
+}
+
+_INTERIOR_TAGS = {
+    "🛁 Badezimmer & Sanitär",
+    "🍳 Küche / EBK",
+    "🛋️ Wohnbereich / Wohnzimmer",
+    "🛋️ Wohnbereich / Zimmer",
+    "🛏️ Schlafzimmer / Zimmer",
+    "🚪 Flur / Eingangsbereich",
+    "📦 Keller / Abstellraum",
+}
+
+
+def _is_real_interior_photo(p_obj: Dict[str, Any]) -> bool:
+    """Determine if a photo shows a real interior space (never blueprints or AI virtual staging)."""
+    if p_obj.get("is_blueprint") or p_obj.get("is_ai_generated"):
+        return False
+    tag = str(p_obj.get("tag") or "").strip()
+    if tag in _NON_INTERIOR_TAGS:
+        return False
+    if tag in _INTERIOR_TAGS:
+        return True
+    combined_meta = (
+        f"{tag} {p_obj.get('description', '')} {' '.join(p_obj.get('findings') or [])}"
+    ).lower()
+    non_int_words = ("fassade", "außenansicht", "lageplan", "umgebungskarte", "musterfoto", "kein objektbezug", "werbegrafik")
+    return not any(m in combined_meta for m in non_int_words)
+
+
+def _apply_photo_classifications(
+    analyzed_photos: List[Dict[str, Any]],
+    classifications: List[Dict[str, Any]],
+) -> None:
+    """Merge Vision per-photo classifications into analyzed_photos and normalize tags/flags."""
+    for pc in (classifications or []):
+        if not isinstance(pc, dict):
+            continue
+        try:
+            idx = int(pc.get("index", 0)) - 1
+            if 0 <= idx < len(analyzed_photos):
+                raw_tag = pc.get("tag") or analyzed_photos[idx].get("tag") or "📷 Exposé-Foto"
+                raw_desc = pc.get("description") or analyzed_photos[idx].get("description") or ""
+                raw_findings = pc.get("findings") or analyzed_photos[idx].get("findings") or []
+                is_bp = bool(pc.get("is_blueprint", analyzed_photos[idx].get("is_blueprint", False)))
+                is_ai = is_ai_generated_photo(
+                    raw_tag,
+                    raw_desc,
+                    raw_findings,
+                    explicit_flag=bool(pc.get("is_ai_generated", analyzed_photos[idx].get("is_ai_generated", False))),
+                )
+                refined_tag = refine_photo_tag(raw_tag, raw_desc, raw_findings, is_blueprint=is_bp)
+                if refined_tag == "📐 Bauzeichnung / Grundriss":
+                    is_bp = True
+                analyzed_photos[idx]["tag"] = refined_tag
+                analyzed_photos[idx]["description"] = raw_desc
+                if "quality_score" in pc and pc["quality_score"] is not None:
+                    try:
+                        analyzed_photos[idx]["quality_score"] = round(float(pc["quality_score"]), 1)
+                    except (TypeError, ValueError):
+                        pass
+                analyzed_photos[idx]["is_blueprint"] = is_bp
+                analyzed_photos[idx]["is_ai_generated"] = is_ai
+                if raw_findings:
+                    analyzed_photos[idx]["findings"] = raw_findings
+        except Exception:
+            pass
+
+    for p in analyzed_photos:
+        is_ai = is_ai_generated_photo(
+            p.get("tag", ""),
+            p.get("description", ""),
+            p.get("findings", []),
+            explicit_flag=bool(p.get("is_ai_generated", False)),
+        )
+        p["is_ai_generated"] = is_ai
+        p["tag"] = refine_photo_tag(
+            p.get("tag", ""),
+            p.get("description", ""),
+            p.get("findings", []),
+            is_blueprint=bool(p.get("is_blueprint", False)),
+        )
+        if p["tag"] == "📐 Bauzeichnung / Grundriss":
+            p["is_blueprint"] = True
+
+
+def _select_phase2_key_photos(
+    analyzed_photos: List[Dict[str, Any]],
+    downloaded_b64_map: Dict[int, Tuple[str, str]],
+    max_photos: int = 10,
+) -> List[int]:
+    """
+    Phase-2-Schlüsselbildauswahl: Filtert KI-Visualisierungen und Baupläne strikt aus
+    und priorisiert reale Innen- und Mängelbilder über die gesamte Galerie.
+    """
+    real_candidates = [
+        p for p in analyzed_photos
+        if not p.get("is_blueprint")
+        and not p.get("is_ai_generated")
+        and p.get("index") in downloaded_b64_map
+    ]
+    if not real_candidates:
+        return sorted(downloaded_b64_map.keys())[:max_photos]
+
+    if len(real_candidates) <= max_photos:
+        return [p["index"] for p in real_candidates]
+
+    selected: List[int] = []
+
+    def _add_matching(predicate, limit: int) -> None:
+        added = 0
+        for p in real_candidates:
+            if len(selected) >= max_photos or added >= limit:
+                break
+            p_idx = p["index"]
+            if p_idx not in selected and predicate(p):
+                selected.append(p_idx)
+                added += 1
+
+    def _txt(p: Dict[str, Any]) -> str:
+        return (f"{p.get('tag', '')} {p.get('description', '')} {' '.join(p.get('findings') or [])}").lower()
+
+    # 1. Badezimmer (bis 2)
+    _add_matching(lambda p: p.get("tag") == "🛁 Badezimmer & Sanitär" or any(w in _txt(p) for w in ("badezimmer", "dusche", "badewanne")), 2)
+    # 2. Küche (bis 2)
+    _add_matching(lambda p: p.get("tag") == "🍳 Küche / EBK" or any(w in _txt(p) for w in ("küche", "einbauküche", "ebk")), 2)
+    # 3. Haustechnik / Zählerschrank / Heizung / Keller (bis 2)
+    _add_matching(
+        lambda p: p.get("tag") == "📦 Keller / Abstellraum" or any(w in _txt(p) for w in ("zähler", "sicherung", "unterverteilung", "heizung", "heizkörper", "therme", "kessel", "elektrik")),
+        2,
+    )
+    # 4. Auffällige Mängel oder niedrige Qualität (bis 2)
+    _add_matching(
+        lambda p: (
+            (p.get("quality_score") is not None and float(p.get("quality_score") or 7.0) < 6.0)
+            or any(w in _txt(p) for w in ("schimmel", "feucht", "verfärb", "riss", "beschädigt", "sanierungs", "abgewohnt", "altbau", "renovier"))
+        ),
+        2,
+    )
+    # 5. Wohn- / Schlaf- / Flurbereiche (bis 2)
+    _add_matching(lambda p: p.get("tag") in ("🛋️ Wohnbereich / Wohnzimmer", "🛋️ Wohnbereich / Zimmer", "🛏️ Schlafzimmer / Zimmer", "🚪 Flur / Eingangsbereich"), 2)
+    # 6. Außenansicht / Balkon (max 2)
+    _add_matching(lambda p: p.get("tag") == "🏢 Fassade / Außenansicht", 1)
+    _add_matching(lambda p: p.get("tag") == "🌿 Balkon / Loggia", 1)
+    # 7. Restliche Plätze mit weiteren Innenräumen / realen Fotos auffüllen
+    _add_matching(lambda p: _is_real_interior_photo(p), max_photos)
+    _add_matching(lambda p: True, max_photos)
+
+    selected.sort()
+    return selected[:max_photos]
+
+
 def analyze_property_images(
     property_data: Dict[str, Any], 
     image_urls: Optional[List[str]] = None, 
     full_description: str = "",
     api_key: Optional[str] = None,
-    metrics: Optional[Dict[str, Any]] = None
+    metrics: Optional[Dict[str, Any]] = None,
+    deep_analysis: bool = True,
 ) -> Dict[str, Any]:
     """
     Vollständige KI-Bilder- und visuelle Zustandsanalyse aller Exposé-Bilder.
@@ -1214,7 +1478,10 @@ def analyze_property_images(
     blueprints_count = sum(1 for p in analyzed_photos if p.get("is_blueprint", False))
     has_interior_photos = any(not p.get("is_blueprint", False) for p in analyzed_photos)
 
-    # 3. If an API key is available, execute Multimodal Gemini Vision
+    # 3. 3-Phasen-Vision-Pipeline:
+    # Phase 1 (Map): Alle Fotos 1..N mit Fast-Tier sichten (keine Begrenzung auf 8!)
+    # Phase 2 (Filter): KI-Visualisierungen & Pläne ausschließen, Schlüsselbilder wählen
+    # Phase 3 (Reduce): Gesamtbewertung mit Schlüsselbildern + komplettem Phase-1-Inventar
     gemini_key = get_resolved_gemini_key(api_key)
     vision_error_msg = None
     gemini_res = None
@@ -1222,8 +1489,53 @@ def analyze_property_images(
     total_candidates_tokens = 0
     total_tokens = 0
 
-    if gemini_key and primary_b64:
-        gemini_res = call_gemini_vision(primary_b64, property_data, full_description=full_description, api_key=gemini_key)
+    if gemini_key and downloaded_b64_map:
+        phase1_classifications: List[Dict[str, Any]] = []
+        all_photo_items = [(i, downloaded_b64_map[i]) for i in sorted(downloaded_b64_map.keys())]
+        chunk_size = 8
+        chunks = [all_photo_items[c_idx:c_idx + chunk_size] for c_idx in range(0, len(all_photo_items), chunk_size)]
+
+        def _classify_phase1_chunk(chk):
+            extra_b64 = [p[1] for p in chk]
+            chk_indices = [p[0] for p in chk]
+            return classify_extra_photos_with_gemini(
+                extra_b64,
+                start_index=chk_indices[0],
+                property_data=property_data,
+                api_key=gemini_key,
+                photo_indices=chk_indices,
+            )
+
+        with ThreadPoolExecutor(max_workers=min(len(chunks), 4) or 1) as c_pool:
+            chunk_results = list(c_pool.map(_classify_phase1_chunk, chunks))
+
+        for extra_pcs in chunk_results:
+            tu_extra = getattr(extra_pcs, "token_usage", None)
+            if isinstance(tu_extra, dict):
+                total_prompt_tokens += int(tu_extra.get("prompt_tokens") or 0)
+                total_candidates_tokens += int(tu_extra.get("candidates_tokens") or 0)
+                total_tokens += int(tu_extra.get("total_tokens") or 0)
+            if extra_pcs:
+                phase1_classifications.extend(extra_pcs)
+
+        phase1_completed = bool(phase1_classifications)
+        if phase1_completed:
+            _apply_photo_classifications(analyzed_photos, phase1_classifications)
+
+        # Phase 2: KI-Visualisierungen und Grundrisse vor dem Bewertungs-Call strikt aussortieren
+        selected_indices = _select_phase2_key_photos(analyzed_photos, downloaded_b64_map, max_photos=10)
+        selected_b64 = [downloaded_b64_map[i] for i in selected_indices]
+
+        # Phase 3: Gesamtbewertung mit ausgewählten Schlüsselbildern + vollständigem Phase-1-Inventar
+        gemini_res = call_gemini_vision(
+            selected_b64,
+            property_data,
+            full_description=full_description,
+            api_key=gemini_key,
+            deep_analysis=deep_analysis,
+            phase1_photos=analyzed_photos if phase1_completed else None,
+            photo_indices=selected_indices,
+        )
         if isinstance(gemini_res, dict) and gemini_res.get("error"):
             vision_error_msg = gemini_res.get("error_message")
             gemini_res = None
@@ -1232,9 +1544,10 @@ def analyze_property_images(
             total_prompt_tokens += int(tu.get("prompt_tokens") or 0)
             total_candidates_tokens += int(tu.get("candidates_tokens") or 0)
             total_tokens += int(tu.get("total_tokens") or 0)
-            primary_classifications = list(gemini_res.get("photo_classifications", []))
-            all_classifications = []
-            for pos, pc in enumerate(primary_classifications):
+
+            # Fallback/Merge: falls Phase 1 Lücken hatte, ggf. Klassifikationen aus Phase 3 ergänzen
+            phase3_classifications = []
+            for pos, pc in enumerate(list(gemini_res.get("photo_classifications") or [])):
                 if not isinstance(pc, dict):
                     continue
                 pc_copy = dict(pc)
@@ -1242,112 +1555,20 @@ def analyze_property_images(
                     sent_idx = int(pc_copy.get("index", pos + 1))
                 except (TypeError, ValueError):
                     sent_idx = pos + 1
-                if 1 <= sent_idx <= len(primary_indices):
-                    pc_copy["index"] = primary_indices[sent_idx - 1]
-                all_classifications.append(pc_copy)
+                if sent_idx not in selected_indices and 1 <= sent_idx <= len(selected_indices):
+                    pc_copy["index"] = selected_indices[sent_idx - 1]
+                phase3_classifications.append(pc_copy)
 
-            # Falls einzelne Fotos noch nicht klassifiziert wurden, gezielt in 8er-Batches nachklassifizieren
-            classified_indices = {int(pc.get("index", 0)) for pc in all_classifications if isinstance(pc, dict)}
-            missing_photos = [
-                (i, downloaded_b64_map[i])
-                for i in range(1, len(analyzed_photos) + 1)
-                if i in downloaded_b64_map and i not in classified_indices
-            ]
-            if missing_photos:
-                chunk_size = 8
-                chunks = [missing_photos[c_idx:c_idx + chunk_size] for c_idx in range(0, len(missing_photos), chunk_size)]
-                
-                def _classify_chunk(chk):
-                    extra_b64 = [p[1] for p in chk]
-                    chk_indices = [p[0] for p in chk]
-                    start_i = chk[0][0]
-                    return classify_extra_photos_with_gemini(
-                        extra_b64,
-                        start_index=start_i,
-                        property_data=property_data,
-                        api_key=gemini_key,
-                        photo_indices=chk_indices
-                    )
-
-                with ThreadPoolExecutor(max_workers=min(len(chunks), 4) or 1) as c_pool:
-                    chunk_results = list(c_pool.map(_classify_chunk, chunks))
-
-                for extra_pcs in chunk_results:
-                    tu_extra = getattr(extra_pcs, "token_usage", None)
-                    if isinstance(tu_extra, dict):
-                        total_prompt_tokens += int(tu_extra.get("prompt_tokens") or 0)
-                        total_candidates_tokens += int(tu_extra.get("candidates_tokens") or 0)
-                        total_tokens += int(tu_extra.get("total_tokens") or 0)
-                    if extra_pcs:
-                        all_classifications.extend(extra_pcs)
-
-            # Synchronize Gemini's accurate per-photo classifications into analyzed_photos
-            for pc in all_classifications:
-                try:
-                    idx = int(pc.get("index", 0)) - 1
-                    if 0 <= idx < len(analyzed_photos):
-                        raw_tag = pc.get("tag") or analyzed_photos[idx].get("tag") or "📷 Exposé-Foto"
-                        raw_desc = pc.get("description") or analyzed_photos[idx].get("description") or ""
-                        raw_findings = pc.get("findings") or analyzed_photos[idx].get("findings") or []
-                        is_bp = bool(pc.get("is_blueprint", analyzed_photos[idx].get("is_blueprint", False)))
-                        is_ai = is_ai_generated_photo(
-                            raw_tag,
-                            raw_desc,
-                            raw_findings,
-                            explicit_flag=bool(pc.get("is_ai_generated", analyzed_photos[idx].get("is_ai_generated", False))),
-                        )
-
-                        refined_tag = refine_photo_tag(raw_tag, raw_desc, raw_findings, is_blueprint=is_bp)
-                        if refined_tag == "📐 Bauzeichnung / Grundriss":
-                            is_bp = True
-                        analyzed_photos[idx]["tag"] = refined_tag
-                        analyzed_photos[idx]["description"] = raw_desc
-                        if "quality_score" in pc and pc["quality_score"] is not None:
-                            try:
-                                analyzed_photos[idx]["quality_score"] = round(float(pc["quality_score"]), 1)
-                            except (TypeError, ValueError):
-                                pass
-                        analyzed_photos[idx]["is_blueprint"] = is_bp
-                        analyzed_photos[idx]["is_ai_generated"] = is_ai
-                        if raw_findings:
-                            analyzed_photos[idx]["findings"] = raw_findings
-                except Exception:
-                    pass
-
-            # Final tag & flag refinement across all photos
-            for p in analyzed_photos:
-                is_ai = is_ai_generated_photo(
-                    p.get("tag", ""),
-                    p.get("description", ""),
-                    p.get("findings", []),
-                    explicit_flag=bool(p.get("is_ai_generated", False)),
-                )
-                p["is_ai_generated"] = is_ai
-                p["tag"] = refine_photo_tag(
-                    p.get("tag", ""),
-                    p.get("description", ""),
-                    p.get("findings", []),
-                    is_blueprint=bool(p.get("is_blueprint", False)),
-                )
-                if p["tag"] == "📐 Bauzeichnung / Grundriss":
-                    p["is_blueprint"] = True
+            if phase3_classifications and not phase1_completed:
+                _apply_photo_classifications(analyzed_photos, phase3_classifications)
+            elif phase3_classifications:
+                covered = {int(c.get("index", 0)) for c in phase1_classifications if isinstance(c, dict)}
+                missing_from_p1 = [c for c in phase3_classifications if int(c.get("index", 0)) not in covered]
+                if missing_from_p1:
+                    _apply_photo_classifications(analyzed_photos, missing_from_p1)
 
             ai_photo_indices = {p["index"] for p in analyzed_photos if p.get("is_ai_generated")}
             blueprints_count = sum(1 for p in analyzed_photos if p.get("is_blueprint", False))
-
-            _non_interior_markers = (
-                "fassade", "außenansicht", "dokument", "werbegrafik", "marketinggrafik",
-                "lageplan", "umgebungskarte", "garten", "weitblick", "ausblick",
-                "garage", "stellplatz", "musterfoto", "kein objektbezug"
-            )
-
-            def _is_real_interior_photo(p_obj: Dict[str, Any]) -> bool:
-                if p_obj.get("is_blueprint") or p_obj.get("is_ai_generated"):
-                    return False
-                combined_meta = (
-                    f"{p_obj.get('tag', '')} {p_obj.get('description', '')} {' '.join(p_obj.get('findings') or [])}"
-                ).lower()
-                return not any(m in combined_meta for m in _non_interior_markers)
 
             real_photos = [p for p in analyzed_photos if not p.get("is_blueprint") and not p.get("is_ai_generated")]
             real_interior_photos = [p for p in analyzed_photos if _is_real_interior_photo(p)]
@@ -1355,7 +1576,7 @@ def analyze_property_images(
 
             gem_categories = gemini_res.get("categories", {})
             raw_capex_items = gemini_res.get("visual_capex_items", [])
-            has_interior_real = bool(gemini_res.get("has_interior_photos", has_interior_photos)) and has_interior_photos
+            has_interior_real = has_interior_photos if phase1_completed else (bool(gemini_res.get("has_interior_photos", has_interior_photos)) and has_interior_photos)
             gem_capex_items = []
             max_p = len(analyzed_photos)
 
@@ -1402,6 +1623,11 @@ def analyze_property_images(
                 if not isinstance(raw_it, dict):
                     continue
                 it = dict(raw_it)
+                it["category"] = normalize_capex_category(
+                    it.get("category"),
+                    str(it.get("title") or ""),
+                    str(it.get("description") or ""),
+                )
                 title_l = str(it.get("title", "")).lower()
                 cat_l = str(it.get("category", "")).lower()
                 desc_l = str(it.get("description", "")).lower()
@@ -1579,12 +1805,18 @@ def analyze_property_images(
             if bath_photos:
                 b_cat = gem_categories.setdefault("bathroom", {})
                 b_findings = str(b_cat.get("findings", "")).lower()
-                if "kein badezimmerfoto" in b_findings or "nicht fotografiert" in b_findings or "ohne besichtigungsbeleg" in b_findings:
-                    b_cat["score"] = max(float(b_cat.get("score") or 0.0), 7.0)
-                    b_cat["status"] = "Solider Zustand / Verfliest"
-                    b_cat["cost"] = 1500.0
+                b_status = str(b_cat.get("status", "")).lower()
+                if (
+                    b_cat.get("score") is None
+                    or any(w in b_findings for w in ["kein badezimmerfoto", "nicht fotografiert", "ohne besichtigungsbeleg", "nicht abgebildet", "keine innenaufnahmen"])
+                    or any(w in b_status for w in ["nicht abgebildet", "nicht beurteilbar", "ungeprüft", "nicht fotografiert"])
+                ):
+                    b_cat["score"] = max(float(b_cat.get("score") or 0.0), 6.5)
+                    b_cat["status"] = "Auf Foto dokumentiert"
+                    if b_cat.get("cost") is None:
+                        b_cat["cost"] = 1500.0
                     refs = ", ".join(f"#{i}" for i in bath_photos)
-                    b_cat["findings"] = f"Auf Foto {refs} dokumentiert: Bad mit Wanne, Sanitärobjekten und Wandverfliesung."
+                    b_cat["findings"] = f"Auf Foto {refs} dokumentiert: Badezimmer im Bildmaterial sichtbar."
 
             # Ensure ALL 6 standard categories exist in gem_categories (Flooring, Windows, Heating/Electrics, Walls):
             if "flooring" not in gem_categories or not isinstance(gem_categories["flooring"], dict) or not gem_categories["flooring"].get("status"):
@@ -1675,14 +1907,24 @@ def analyze_property_images(
             gem_notice = gemini_res.get("notice")
             if not gem_notice and not has_interior_photos:
                 gem_notice = f"Hinweis: Das Inserat enthält keine echten Innenraum-Fotos ({len(analyzed_photos)} Pläne/Visualisierungen)."
-            elif gem_notice and (has_existing_ebk or bath_photos):
+            elif gem_notice and has_interior_photos:
                 notice_l = gem_notice.lower()
-                if any(w in notice_l for w in ["nicht fotografiert", "fehlen", "keinem", "nicht abgebildet", "ungeprüft"]):
-                    if ("küche" in notice_l and has_existing_ebk) or ("bad" in notice_l and bath_photos):
+                if any(w in notice_l for w in ["ausschließlich außenaufnahmen", "keine echten innenraumfotos", "keine innenraumfotos", "keine innenaufnahmen", "nicht fotografiert", "fehlen", "keinem", "nicht abgebildet", "ungeprüft"]):
+                    if (
+                        "außenaufnahmen" in notice_l
+                        or "innenraum" in notice_l
+                        or "innenaufnahmen" in notice_l
+                        or ("küche" in notice_l and has_existing_ebk)
+                        or ("bad" in notice_l and bath_photos)
+                    ):
                         k_str = f"Küche (Foto #{', #'.join(str(i) for i in kitchen_photos)})" if has_existing_ebk else ""
                         b_str = f"Bad (Foto #{', #'.join(str(i) for i in bath_photos)})" if bath_photos else ""
                         rooms_str = " und ".join(s for s in [k_str, b_str] if s)
-                        gem_notice = f"Es liegen echte Innenraumfotos ({len(real_photos)} reale Fotos) inklusive {rooms_str} vor."
+                        gem_notice = (
+                            f"Es liegen {len(real_interior_photos)} reale Innenraumfotos ({len(real_photos)} reale Fotos insgesamt)"
+                            + (f" inklusive {rooms_str}" if rooms_str else "")
+                            + " vor."
+                        )
 
             if ai_photo_indices:
                 ai_refs_str = ", ".join(f"#{i}" for i in sorted(ai_photo_indices))
@@ -1696,17 +1938,23 @@ def analyze_property_images(
 
             # Sanitize investor summary
             inv_sum = gemini_res.get("investor_summary", "")
+            if inv_sum and has_interior_photos:
+                inv_sum = re.sub(
+                    r"(?i)[^.!?]*(?:ausschließlich\s+außenaufnahmen|keine\s+(?:echten\s+)?innen(?:raum)?(?:fotos|aufnahmen))[^.!?]*[.!?]",
+                    "",
+                    inv_sum,
+                ).strip()
             if inv_sum and (has_existing_ebk or bath_photos):
                 inv_l = inv_sum.lower()
                 if ("küche" in inv_l and has_existing_ebk) or ("bad" in inv_l and bath_photos):
-                    if any(w in inv_l for w in ["fehlen", "fehlt", "nicht fotografiert", "nicht dokumentiert", "ungeprüft", "ebk-austausch", "keinem foto", "keinem der"]):
+                    if any(w in inv_l for w in ["fehlen", "fehlt", "nicht fotografiert", "nicht abgebildet", "nicht dokumentiert", "ungeprüft", "ebk-austausch", "keinem foto", "keinem der"]):
                         inv_sum = re.sub(
-                            r"(?i)[^.!?]*(?:fehlen|fehlt|nicht fotografiert|nicht dokumentiert|ungeprüft|ebk-austausch)[^.!?]*(?:bad|küche|ebk)[^.!?]*[.!?]",
+                            r"(?i)[^.!?]*(?:fehlen|fehlt|nicht fotografiert|nicht abgebildet|nicht dokumentiert|ungeprüft|ebk-austausch)[^.!?]*(?:bad|küche|ebk)[^.!?]*[.!?]",
                             "",
                             inv_sum
                         ).strip()
                         inv_sum = re.sub(
-                            r"(?i)[^.!?]*(?:bad|küche|ebk)[^.!?]*(?:fehlen|fehlt|nicht fotografiert|nicht dokumentiert|ungeprüft|ebk-austausch)[^.!?]*[.!?]",
+                            r"(?i)[^.!?]*(?:bad|küche|ebk)[^.!?]*(?:fehlen|fehlt|nicht fotografiert|nicht abgebildet|nicht dokumentiert|ungeprüft|ebk-austausch)[^.!?]*[.!?]",
                             "",
                             inv_sum
                         ).strip()

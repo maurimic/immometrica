@@ -571,7 +571,7 @@ def execute_search_profile(profile_id: int, force: bool = False) -> Dict[str, An
 
         vision_ai_calls += 1
         try:
-            img_res = execute_property_image_analysis(prop_id, raise_on_error=False)
+            img_res = execute_property_image_analysis(prop_id, raise_on_error=False, deep_analysis=False)
             img_report = img_res.get("image_analysis") or {}
             if img_res.get("error") or img_report.get("vision_failed") or img_report.get("error"):
                 vision_failed_flag = True

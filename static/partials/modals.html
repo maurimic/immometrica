@@ -1440,7 +1440,7 @@
                                 <div class="space-y-1 flex-1 min-w-0">
                                   <div class="flex flex-wrap items-center gap-1.5">
                                     <span class="font-bold text-slate-800 dark:text-slate-200 break-words" x-text="vItem.title"></span>
-                                    <span class="text-[9px] px-1.5 py-0.5 rounded font-semibold bg-sky-100 dark:bg-sky-950 text-sky-800 dark:text-sky-300" x-text="vItem.category"></span>
+                                    <span class="text-[9px] px-1.5 py-0.5 rounded font-semibold bg-sky-100 dark:bg-sky-950 text-sky-800 dark:text-sky-300" x-text="formatCapexCategory(vItem.category)"></span>
                                     <template x-if="vItem.photo_indices && vItem.photo_indices.length">
                                       <template x-for="pIdx in vItem.photo_indices" :key="pIdx">
                                         <button type="button" @click.stop="openPhotoByNumber(pIdx)"
