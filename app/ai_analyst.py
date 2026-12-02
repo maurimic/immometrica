@@ -1122,7 +1122,7 @@ Antworte AUSSCHLIESSLICH mit gültigem JSON:
 }}"""
 
 
-from app.llm_utils import clean_and_parse_llm_json as _clean_and_parse_llm_json, get_model_chain
+from app.llm_utils import clean_and_parse_llm_json as _clean_and_parse_llm_json, get_model_chain, post_oneprovider_chat
 
 
 def call_llm_text_analysis(
@@ -1149,10 +1149,10 @@ def call_llm_text_analysis(
             oneprovider_models = get_model_chain("text", "oneprovider", deep=deep_analysis)
             for model in oneprovider_models:
                 try:
-                    url = "https://api.oneprovider.dev/v1/chat/completions"
-                    req_payload = {
-                        "model": model,
-                        "messages": [
+                    resp = post_oneprovider_chat(
+                        api_key=gemini_key,
+                        model=model,
+                        messages=[
                             {
                                 "role": "system",
                                 "content": "Du bist ein erfahrener institutioneller Immobilien-Analyst und Bausachverständiger in Deutschland. Antworte ausschließlich mit einem validen JSON-Objekt ohne Markdown-Codeblöcke."
@@ -1162,19 +1162,8 @@ def call_llm_text_analysis(
                                 "content": prompt
                             }
                         ],
-                        "max_tokens": 8192
-                    }
-                    if model not in ["gpt-6-luna"] and not ("claude" in model.lower()):
-                        req_payload["response_format"] = {"type": "json_object"}
-
-                    resp = requests.post(
-                        url,
-                        headers={
-                            "Authorization": f"Bearer {gemini_key}",
-                            "Content-Type": "application/json"
-                        },
-                        json=req_payload,
-                        timeout=75.0
+                        max_tokens=8192,
+                        timeout=75.0,
                     )
                     if resp.status_code == 200:
                         res_data = resp.json()

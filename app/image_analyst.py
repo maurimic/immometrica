@@ -600,7 +600,7 @@ Antworte AUSSCHLIESSLICH mit gültigem JSON nach diesem Schema:
 
     if gemini_key.startswith("sk-"):
         # OneProvider Dev AI Vision-Modelle (Deep-Vision-Tier für präzise Mängel-/CaPEx-Analyse)
-        from app.llm_utils import get_model_chain
+        from app.llm_utils import get_model_chain, post_oneprovider_chat
         oneprovider_models = get_model_chain("vision", "oneprovider", deep=True)
         user_content = [{"type": "text", "text": prompt}]
         for idx, (mime_type, b64_data) in enumerate(active_images, start=1):
@@ -615,27 +615,12 @@ Antworte AUSSCHLIESSLICH mit gültigem JSON nach diesem Schema:
         last_err = "Timeout / Verbindungsfehler"
         for model in oneprovider_models:
             try:
-                payload = {
-                    "model": model,
-                    "messages": [
-                        {
-                            "role": "user",
-                            "content": user_content
-                        }
-                    ],
-                    "max_tokens": 8192
-                }
-                if model not in ["gpt-6-luna"] and not ("claude" in model.lower()):
-                    payload["response_format"] = {"type": "json_object"}
-
-                resp = requests.post(
-                    "https://api.oneprovider.dev/v1/chat/completions",
-                    json=payload,
-                    headers={
-                        "Authorization": f"Bearer {gemini_key}",
-                        "Content-Type": "application/json"
-                    },
-                    timeout=90.0
+                resp = post_oneprovider_chat(
+                    api_key=gemini_key,
+                    model=model,
+                    messages=[{"role": "user", "content": user_content}],
+                    max_tokens=8192,
+                    timeout=90.0,
                 )
                 if resp.status_code == 200:
                     res_data = resp.json()
@@ -660,7 +645,7 @@ Antworte AUSSCHLIESSLICH mit gültigem JSON nach diesem Schema:
                 else:
                     from app.network_security import sanitize_error_message
                     logger.warning(f"OneProvider Vision API status {resp.status_code} ({model}): {sanitize_error_message(resp.text[:200])}")
-                    if resp.status_code in [400, 401, 403]:
+                    if resp.status_code in [401, 403]:
                         try:
                             err_data = resp.json()
                             err_msg = sanitize_error_message(err_data.get("error", {}).get("message", f"HTTP {resp.status_code}"))
@@ -809,7 +794,7 @@ Antworte AUSSCHLIESSLICH mit gültigem JSON:
 
     if gemini_key.startswith("sk-"):
         # OneProvider Dev AI Vision Batches (Fast-Tier für Foto-Kategorisierung)
-        from app.llm_utils import get_model_chain
+        from app.llm_utils import get_model_chain, post_oneprovider_chat
         oneprovider_models = get_model_chain("vision", "oneprovider", deep=False)
         user_content = [{"type": "text", "text": prompt}]
         for p_idx, (mime_type, b64_data) in zip(expected_indices, extra_images_b64):
@@ -822,22 +807,12 @@ Antworte AUSSCHLIESSLICH mit gültigem JSON:
             })
         for model in oneprovider_models:
             try:
-                payload = {
-                    "model": model,
-                    "messages": [{"role": "user", "content": user_content}],
-                    "max_tokens": 4000
-                }
-                if model not in ["gpt-6-luna"] and not ("claude" in model.lower()):
-                    payload["response_format"] = {"type": "json_object"}
-
-                resp = requests.post(
-                    "https://api.oneprovider.dev/v1/chat/completions",
-                    json=payload,
-                    headers={
-                        "Authorization": f"Bearer {gemini_key}",
-                        "Content-Type": "application/json"
-                    },
-                    timeout=60.0
+                resp = post_oneprovider_chat(
+                    api_key=gemini_key,
+                    model=model,
+                    messages=[{"role": "user", "content": user_content}],
+                    max_tokens=4000,
+                    timeout=60.0,
                 )
                 if resp.status_code == 200:
                     res_data = resp.json()

@@ -110,23 +110,33 @@ def quick_ai_deal_precheck(deal: Dict[str, Any], full_description: str = "") -> 
 
 def get_oneprovider_token_rates(model_or_provider_str: str) -> Tuple[float, float]:
     """
-    Berechnet die geschätzten EUR-Kosten pro 1M Token anhand des Modells:
-    - claude-haiku-5-5 und gpt-6-luna: ~0,09 EUR Input / 0,46 EUR Output
-    - qwen3.8-flash: ~0,14 EUR Input / 0,43 EUR Output
-    - gemini-flash-lite-latest / gemini-3.5-flash-lite: ~0,09 EUR Input / 0,37 EUR Output
-    - gemini-3.8-flash: ~0,69 EUR Input / 3,45 EUR Output
-    - gemini-3.5-flash: ~1,38 EUR Input / 8,28 EUR Output
+    Berechnet die geschätzten EUR-Kosten pro 1M Token anhand des Modells (USD * ~0.92):
+    - claude-haiku-5-5 / gpt-6-luna ($0.10 / $0.50): ~0,09 EUR Input / 0,46 EUR Output
+    - qwen3.8-flash ($0.113 / $0.382): ~0,11 EUR Input / 0,35 EUR Output
+    - deepseek-v4.1-flash ($0.30 / $1.20): ~0,28 EUR Input / 1,10 EUR Output
+    - gemini-3.8-flash ($0.75 / $3.75): ~0,69 EUR Input / 3,45 EUR Output
+    - gpt-6.1-terra ($1.00 / $5.00): ~0,92 EUR Input / 4,60 EUR Output
+    - gemini-4-hydrogen ($1.50 / $7.50): ~1,38 EUR Input / 6,90 EUR Output
+    - claude-sonnet-5-5 ($2.00 / $10.00): ~1,84 EUR Input / 9,20 EUR Output
     """
     s = str(model_or_provider_str or "").lower()
-    if "qwen" in s:
-        return 0.14, 0.43
+    if "qwen3.8-flash" in s or "qwen" in s:
+        return 0.11, 0.35
+    if "deepseek" in s:
+        return 0.28, 1.10
     if "flash-lite" in s or "3.5-flash-lite" in s or "lite" in s:
         return 0.09, 0.37
-    if "gemini-3.8" in s or ("gemini" in s and "3.8" in s):
+    if "gemini-3.8" in s or "gemini-3.6" in s:
         return 0.69, 3.45
+    if "gpt-6.1-terra" in s:
+        return 0.92, 4.60
+    if "gemini-4-hydrogen" in s:
+        return 1.38, 6.90
     if "gemini-3.5" in s:
         return 1.38, 8.28
-    # Standard für claude-haiku-5-5, gpt-6-luna, deepseek-v4.1-flash etc.
+    if "claude-sonnet" in s:
+        return 1.84, 9.20
+    # Standard für claude-haiku-5-5, gpt-6-luna etc.
     return 0.09, 0.46
 
 
@@ -552,7 +562,7 @@ def execute_search_profile(profile_id: int, force: bool = False) -> Dict[str, An
         # using Computer Vision + Multimodal AI to detect real structural state
         # (bathrooms, kitchens, floors, windows, heating, moisture) and CaPEx!
         # =====================================================================
-        from app.routers.properties import run_property_image_analysis
+        from app.routers.properties import execute_property_image_analysis
         img_report = None
         visual_score: Optional[float] = None
         visual_capex = 0.0
@@ -561,14 +571,18 @@ def execute_search_profile(profile_id: int, force: bool = False) -> Dict[str, An
 
         vision_ai_calls += 1
         try:
-            img_res = run_property_image_analysis(prop_id)
+            img_res = execute_property_image_analysis(prop_id, raise_on_error=False)
             img_report = img_res.get("image_analysis") or {}
-            if img_report:
+            if img_res.get("error") or img_report.get("vision_failed") or img_report.get("error"):
+                vision_failed_flag = True
+                err_txt = str(img_res.get("error_message") or img_report.get("error_message") or img_report.get("vision_error") or "Vision-API nicht verfügbar")[:120]
+                visual_condition = f"Analyse fehlgeschlagen ({err_txt})"
+                logger.warning(f"Automatic image analysis returned error on Deal #{prop_id}: {err_txt}")
+            elif img_report:
                 raw_vs = img_report.get("overall_visual_score")
                 visual_score = float(raw_vs) if raw_vs is not None else None
                 visual_capex = float(img_report.get("total_visual_capex") or 0.0)
                 visual_condition = str(img_report.get("condition_rating") or "Nicht geprüft")
-                vision_failed_flag = bool(img_report.get("vision_failed") or img_report.get("error"))
 
                 # If capex was reconciled with image evidence, refresh all audited financial metrics
                 reconciled_ai = img_res.get("ai_audit") or {}

@@ -1243,15 +1243,14 @@ def update_property_purchase_price(property_id: int, payload: UpdatePriceRequest
     # Immediately re-run audit with fresh price to recalculate all yields & cashflows
     return run_property_ai_audit(property_id, force_refresh=True)
 
-@router.post("/{property_id}/analyze-images")
-def run_property_image_analysis(
-    property_id: int, 
-    request: Request = None, 
-    payload: Optional[Dict[str, Any]] = Body(default=None)
-):
+def execute_property_image_analysis(
+    property_id: int,
+    api_key: Optional[str] = None,
+    raise_on_error: bool = False,
+) -> Dict[str, Any]:
     """
-    Performs AI Computer Vision & Multimodal Image Analysis on the property photos on demand.
-    Requires/uses a Gemini API-Key (from request body, header X-Gemini-API-Key, system settings, or env).
+    Core synchronous implementation of property image analysis.
+    Used by both the HTTP endpoint (raise_on_error=True) and background search_agent (raise_on_error=False).
     """
     conn = get_connection()
     try:
@@ -1260,17 +1259,13 @@ def run_property_image_analysis(
         cursor.execute("SELECT * FROM properties WHERE id = ?", (property_id,))
         row = cursor.fetchone()
         if not row:
-            raise HTTPException(status_code=404, detail="Property not found")
+            if raise_on_error:
+                raise HTTPException(status_code=404, detail="Property not found")
+            return {"property_id": property_id, "error": True, "error_message": "Property not found", "image_analysis": None}
 
         prop = dict(row)
         description = prop.get("description") or ""
 
-        # Extract API key
-        api_key = None
-        if payload and isinstance(payload, dict):
-            api_key = payload.get("api_key")
-        if not api_key and request:
-            api_key = request.headers.get("X-Gemini-API-Key")
         if api_key and ("..." in api_key or "***" in api_key or len(api_key.strip()) < 15):
             api_key = None
         if not api_key:
@@ -1287,10 +1282,10 @@ def run_property_image_analysis(
         img_report = analyze_property_images(prop, full_description=description, api_key=api_key)
 
         if isinstance(img_report, dict) and (img_report.get("error") or img_report.get("vision_failed")):
-            raise HTTPException(
-                status_code=400,
-                detail=img_report.get("error_message") or img_report.get("vision_error") or "Fehler bei der KI-Bildanalyse"
-            )
+            err_detail = img_report.get("error_message") or img_report.get("vision_error") or "Fehler bei der KI-Bildanalyse"
+            if raise_on_error:
+                raise HTTPException(status_code=400, detail=err_detail)
+            return {"property_id": property_id, "error": True, "error_message": err_detail, "image_analysis": img_report}
 
         sanitize_image_report_tags(img_report)
 
@@ -1423,6 +1418,24 @@ def run_property_image_analysis(
     if refreshed_property_updates is not None:
         resp_payload["property_updates"] = refreshed_property_updates
     return resp_payload
+
+
+@router.post("/{property_id}/analyze-images")
+def run_property_image_analysis(
+    property_id: int,
+    request: Request = None,
+    payload: Optional[Dict[str, Any]] = Body(default=None),
+):
+    """
+    Performs AI Computer Vision & Multimodal Image Analysis on the property photos on demand.
+    Requires/uses a Gemini/OneProvider API-Key (from request body, header X-Gemini-API-Key, system settings, or env).
+    """
+    api_key = None
+    if payload and isinstance(payload, dict):
+        api_key = payload.get("api_key")
+    if not api_key and request:
+        api_key = request.headers.get("X-Gemini-API-Key")
+    return execute_property_image_analysis(property_id, api_key=api_key, raise_on_error=True)
 
 @router.get("/{property_id}/image-analysis")
 def get_property_image_analysis(property_id: int):

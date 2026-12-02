@@ -15,23 +15,36 @@ from app.database import get_system_setting
 _MODEL_CHAINS: Dict[str, Dict[bool, Dict[str, List[str]]]] = {
     "text": {
         False: {
-            "oneprovider": ["claude-haiku-5-5", "gpt-6-luna", "deepseek-v4.1-flash"],
+            "oneprovider": ["claude-haiku-5-5", "gpt-6-luna", "deepseek-v4.1-flash", "qwen3.8-flash"],
             "gemini": ["gemini-flash-lite-latest", "gemini-3.5-flash-lite", "gemini-flash-latest"],
             "openai": ["gpt-4o-mini"],
         },
         True: {
-            "oneprovider": ["gemini-3.5-flash", "claude-haiku-5-5", "gpt-6-luna", "deepseek-v4.1-flash"],
+            "oneprovider": [
+                "gemini-3.8-flash",
+                "gpt-6.1-terra",
+                "claude-sonnet-5-5",
+                "claude-haiku-5-5",
+                "gpt-6-luna",
+            ],
             "gemini": ["gemini-3.8-flash", "gemini-flash-latest", "gemini-3.5-flash-lite", "gemini-flash-lite-latest"],
             "openai": ["gpt-4o", "gpt-4o-mini"],
         },
     },
     "vision": {
         False: {
-            "oneprovider": ["claude-haiku-5-5", "qwen3.8-flash", "gpt-6-luna", "gemini-3.5-flash"],
+            "oneprovider": ["claude-haiku-5-5", "qwen3.8-flash", "gpt-6-luna", "deepseek-v4.1-flash"],
             "gemini": ["gemini-flash-latest", "gemini-flash-lite-latest", "gemini-3.5-flash-lite"],
         },
         True: {
-            "oneprovider": ["gemini-3.5-flash", "qwen3.8-flash", "claude-haiku-5-5", "gpt-6-luna"],
+            "oneprovider": [
+                "gemini-3.8-flash",
+                "gpt-6.1-terra",
+                "claude-sonnet-5-5",
+                "qwen3.8-flash",
+                "claude-haiku-5-5",
+                "gpt-6-luna",
+            ],
             "gemini": ["gemini-3.8-flash", "gemini-flash-latest", "gemini-3.5-flash-lite", "gemini-flash-lite-latest"],
         },
     },
@@ -66,6 +79,46 @@ def is_complex_listing_text(title: str = "", description: str = "") -> bool:
     """Detect complex listings (MFH, Erbbaurecht, Paket-Deals, etc.) that benefit from deep text reasoning."""
     haystack = f"{title or ''} {description or ''}".lower()
     return any(kw in haystack for kw in _COMPLEX_LISTING_KEYWORDS)
+
+
+def post_oneprovider_chat(
+    api_key: str,
+    model: str,
+    messages: List[Dict[str, Any]],
+    max_tokens: int = 8192,
+    timeout: float = 75.0,
+):
+    """Post to OneProvider chat completions, retrying without response_format if a model rejects HTTP 400."""
+    import requests
+
+    payload: Dict[str, Any] = {
+        "model": model,
+        "messages": messages,
+        "max_tokens": max_tokens,
+    }
+    lower_m = model.lower()
+    if model not in ("gpt-6-luna",) and "claude" not in lower_m and "gemini" not in lower_m:
+        payload["response_format"] = {"type": "json_object"}
+
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+    resp = requests.post(
+        "https://api.oneprovider.dev/v1/chat/completions",
+        json=payload,
+        headers=headers,
+        timeout=timeout,
+    )
+    if resp.status_code == 400 and "response_format" in payload:
+        payload.pop("response_format", None)
+        resp = requests.post(
+            "https://api.oneprovider.dev/v1/chat/completions",
+            json=payload,
+            headers=headers,
+            timeout=timeout,
+        )
+    return resp
 
 
 def _looks_masked_or_empty(val: Optional[str]) -> bool:
