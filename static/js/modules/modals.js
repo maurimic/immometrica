@@ -687,6 +687,15 @@ E-Mail: ${this.offerData.buyerEmail}`;
     }
   },
 
+  categoryBadgeClass(score) {
+    if (score === null || score === undefined || score === '') {
+      return 'bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300';
+    }
+    return Number(score) >= 7.5
+      ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300'
+      : 'bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300';
+  },
+
   formatCapexCategory(rawCategory) {
     const map = {
       bathroom: 'Bad & Sanitär',

@@ -841,36 +841,71 @@ def _fetch_immowelt_expose_uncached(clean_url: str, allow_gateway: bool = True) 
                 if body:
                     ext_desc = f"\n\nℹ️ {headline}:\n{body}"
 
-            full_desc_raw = (main_desc or "") + area_desc + ext_desc
+            extra_blocks: List[str] = []
+            for extra_key, extra_label in (
+                ("equipment", "Ausstattung"),
+                ("features", "Ausstattung & Merkmale"),
+                ("other", "Sonstiges"),
+                ("objectDescription", "Objektbeschreibung"),
+                ("locationDescription", "Lagebeschreibung"),
+            ):
+                sec_val = sections.get(extra_key) if isinstance(sections, dict) else None
+                if not sec_val and isinstance(desc_sec, dict):
+                    sec_val = desc_sec.get(extra_key)
+                if isinstance(sec_val, dict):
+                    sec_body = str(sec_val.get("description") or sec_val.get("text") or "").strip()
+                    if sec_body and sec_body not in (main_desc or "") and sec_body not in area_desc and sec_body not in ext_desc:
+                        extra_blocks.append(f"\n\n{sec_val.get('headline') or extra_label}:\n{sec_body}")
+                elif isinstance(sec_val, str) and sec_val.strip():
+                    sec_body = sec_val.strip()
+                    if sec_body not in (main_desc or "") and sec_body not in area_desc and sec_body not in ext_desc:
+                        extra_blocks.append(f"\n\n{extra_label}:\n{sec_body}")
+
+            full_desc_raw = (main_desc or "") + area_desc + ext_desc + "".join(extra_blocks)
             # Clean HTML tags like <br> -> newline
             full_desc = re.sub(r'<br\s*/?>', '\n', full_desc_raw, flags=re.IGNORECASE)
             full_desc = re.sub(r'<[^>]+>', '', full_desc).strip()
 
-            # B. Title (prefer concise hardFacts heading over multi-paragraph description classified.title)
+            # B. Title (prefer real expose headline over generic hardFacts title)
             hardfacts = sections.get("hardFacts") or sections.get("hardfacts") or {}
+            header_sec = sections.get("header") if isinstance(sections, dict) else {}
             hf_title = str(hardfacts.get("title") or "").strip() if isinstance(hardfacts, dict) else ""
+            header_title = str(header_sec.get("title") or "").strip() if isinstance(header_sec, dict) else ""
             raw_title_cand = str(classified.get("title") or "").strip()
-            if hf_title and (not raw_title_cand or len(raw_title_cand) > 120):
-                raw_title = hf_title
-            else:
-                raw_title = raw_title_cand or hf_title
+            generic_hf_titles = {"wohnung zum kauf", "eigentumswohnung", "haus zum kauf", "einfamilienhaus", "mehrfamilienhaus", "grundstück zum kauf"}
+
+            soup_expose = BeautifulSoup(html, "html.parser")
+            h1_el = soup_expose.find("h1")
+            h1_title = h1_el.get_text(" ", strip=True) if h1_el else ""
+            og_title_el = soup_expose.find("meta", attrs={"property": "og:title"})
+            og_title = str(og_title_el.get("content") or "").split("|")[0].strip() if og_title_el else ""
+
+            raw_title = ""
+            for cand in (header_title, raw_title_cand, h1_title, og_title, hf_title):
+                c_clean = re.sub(r'<[^>]+>', ' ', cand or '').strip()
+                if c_clean and len(c_clean) <= 140 and c_clean.lower() not in generic_hf_titles:
+                    raw_title = c_clean
+                    break
+            if not raw_title:
+                raw_title = hf_title or raw_title_cand or h1_title or og_title
+
             clean_t = re.sub(r'<[^>]+>', ' ', raw_title).strip()
-            if len(clean_t) > 110:
+            if len(clean_t) > 120:
                 first_s = re.split(r'[\.\!\?]\s+', clean_t)[0]
-                title = first_s if len(first_s) >= 20 else clean_t[:100].rsplit(' ', 1)[0] + '...'
+                title = first_s if len(first_s) >= 20 else clean_t[:110].rsplit(' ', 1)[0] + '...'
             else:
                 title = clean_t or f"Immowelt Exposé #{expose_id[:8]}"
 
-            # C. Gallery Images (skip small broker portraits/logos)
+            # C. Gallery Images (skip small broker portraits/logos, allow valid CDN domains)
             images_raw = classified.get("domains", {}).get("medias", {}).get("images", [])
             gallery_images = []
             for im in images_raw:
-                u = im.get("url")
-                if not u or "immowelt" not in u:
+                u = im.get("url") if isinstance(im, dict) else (im if isinstance(im, str) else None)
+                if not u or not str(u).startswith("http"):
                     continue
                 if re.search(r"[?&](?:h|height)=(?:[1-9]\d?|1[01]\d)\b", u, re.IGNORECASE):
                     continue
-                if any(skip_kw in u.lower() for skip_kw in ["logo", "avatar", "portrait", "makler", "agent"]):
+                if any(skip_kw in u.lower() for skip_kw in ["logo", "avatar", "portrait", "makler", "agent", "/icon", "favicon"]):
                     continue
                 clean_u = re.sub(r'\?.*$', '', u)
                 if clean_u not in gallery_images:
@@ -1102,10 +1137,27 @@ def _fetch_immowelt_expose_uncached(clean_url: str, allow_gateway: bool = True) 
             }
 
         h1 = soup.find("h1")
+        og_t = soup.find("meta", attrs={"property": "og:title"})
+        og_t_str = str(og_t.get("content") or "").split("|")[0].strip() if og_t else ""
         title_tag = soup.find("title")
-        raw_title_text = title_tag.text.strip() if title_tag else (h1.text.strip() if h1 else f"Immowelt Exposé #{expose_id[:8]}")
-        desc_elem = soup.find(class_=re.compile(r"description|section-content|text-content"))
-        desc = desc_elem.get_text("\n", strip=True) if desc_elem else ""
+        title_tag_str = title_tag.text.split("|")[0].strip() if title_tag else ""
+        raw_title_text = (
+            (h1.get_text(" ", strip=True) if h1 and h1.get_text(strip=True) else "")
+            or og_t_str
+            or title_tag_str
+            or f"Immowelt Exposé #{expose_id[:8]}"
+        )
+        desc_parts = []
+        for elem in soup.find_all(attrs={"data-testid": re.compile(r"description|object-description|location", re.IGNORECASE)}):
+            txt = elem.get_text("\n", strip=True)
+            if txt and txt not in desc_parts:
+                desc_parts.append(txt)
+        if not desc_parts:
+            for elem in soup.find_all(class_=re.compile(r"description|section-content|text-content", re.IGNORECASE)):
+                txt = elem.get_text("\n", strip=True)
+                if txt and len(txt) >= 30 and txt not in desc_parts:
+                    desc_parts.append(txt)
+        desc = "\n\n".join(desc_parts).strip()
 
         # Extract Price from Title, Meta tags, and Text
         fb_price = 0.0
@@ -1166,12 +1218,16 @@ def _fetch_immowelt_expose_uncached(clean_url: str, allow_gateway: bool = True) 
                 fb_plz = m_plz.group(1)
                 fb_city = m_plz.group(2)
 
-        # Extract Images
+        # Extract Images (support mms/filestore/CDN subdomains and jpg/jpeg/png/webp)
         fb_images = []
-        found_imgs = re.findall(r'https://mms\.immowelt\.de/[a-zA-Z0-9/\-_]+\.jpg', html)
+        found_imgs = re.findall(r'https://(?:[a-z0-9\-]+\.)?immowelt\.de/[^\s"\'<>]+?\.(?:jpg|jpeg|png|webp)', html, re.IGNORECASE)
         for img_url in found_imgs:
-            if img_url not in fb_images:
-                fb_images.append(img_url)
+            low_u = img_url.lower()
+            if any(skip_kw in low_u for skip_kw in ["logo", "avatar", "portrait", "makler", "agent", "favicon"]):
+                continue
+            clean_fb_u = re.sub(r'\?.*$', '', img_url)
+            if clean_fb_u not in fb_images:
+                fb_images.append(clean_fb_u)
 
         if fb_price <= 0 and fb_sqm <= 0:
             return {

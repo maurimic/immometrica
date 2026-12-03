@@ -1163,7 +1163,7 @@ def call_llm_text_analysis(
                             }
                         ],
                         max_tokens=8192,
-                        timeout=75.0,
+                        timeout=35.0,
                     )
                     if resp.status_code == 200:
                         res_data = resp.json()

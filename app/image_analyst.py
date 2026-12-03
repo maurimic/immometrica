@@ -521,10 +521,79 @@ def normalize_capex_category(raw_category: Any, title: str = "", description: st
     return raw or "Sonstiges"
 
 
+_UNPICTURED_SCORE_MARKERS = (
+    "nicht abgebildet",
+    "nicht fotografiert",
+    "nicht einsehbar",
+    "nicht beurteilbar",
+    "nicht beurteilt",
+    "nicht sichtbar",
+    "ungeprüft",
+    "nicht prüfbar",
+    "kein badfoto",
+    "kein badezimmerfoto",
+    "keine küchenfotos",
+    "keine innenaufnahmen",
+    "keine innenfotos",
+    "ohne besichtigungsbeleg",
+    "keine echten innenraumfotos",
+    "keine objektfotos",
+    "nicht geprüft",
+    "nur grundrisse",
+    "unbekannt / baujahr",
+)
+
+
+def enforce_missing_photo_null_scores(
+    categories: Optional[Dict[str, Any]],
+    has_interior_real: bool,
+    real_photos: Optional[List[Dict[str, Any]]] = None,
+    bath_photos: Optional[List[int]] = None,
+    kitchen_photos: Optional[List[int]] = None,
+) -> None:
+    """
+    Modellunabhängige Regel: Wenn für ein Bauteil keine echten Fotos vorliegen
+    oder Status/Befund mangelnde Einsehbarkeit melden, wird score zwingend auf None gesetzt.
+    """
+    if not isinstance(categories, dict):
+        return
+    real_photos = real_photos or []
+    bath_photos = bath_photos or []
+    kitchen_photos = kitchen_photos or []
+    interior_keys = ("bathroom", "kitchen", "flooring", "heating_electrics")
+
+    for cat_key in ("bathroom", "kitchen", "flooring", "windows", "heating_electrics", "walls_substance"):
+        cat = categories.get(cat_key)
+        if not isinstance(cat, dict):
+            continue
+        status_l = str(cat.get("status") or "").lower()
+        findings_l = str(cat.get("findings") or "").lower()
+        combined = f"{status_l} {findings_l}"
+
+        # Preserve explicit Musterfoto windows cap for existing regression guard
+        if cat_key == "windows" and "muster-/ki-foto ignoriert" in status_l:
+            continue
+
+        is_unpictured = any(m in combined for m in _UNPICTURED_SCORE_MARKERS)
+        if cat_key == "bathroom" and not bath_photos and (not has_interior_real or is_unpictured):
+            cat["score"] = None
+        elif cat_key == "kitchen" and not kitchen_photos and (not has_interior_real or is_unpictured):
+            cat["score"] = None
+        elif cat_key in interior_keys and (not has_interior_real or is_unpictured):
+            if cat_key == "bathroom" and bath_photos and not is_unpictured:
+                continue
+            if cat_key == "kitchen" and kitchen_photos and not is_unpictured:
+                continue
+            cat["score"] = None
+        elif cat_key in ("windows", "walls_substance") and (not real_photos or is_unpictured):
+            cat["score"] = None
+
+
 def sanitize_image_report_tags(img_report: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    """Normalizes analyzed_photos tags, AI-staging flags, and visual CaPEx categories in place."""
+    """Normalizes analyzed_photos tags, AI-staging flags, visual CaPEx categories, and missing-photo scores in place."""
     if isinstance(img_report, dict):
-        for p in (img_report.get("analyzed_photos") or []):
+        analyzed = img_report.get("analyzed_photos") or []
+        for p in analyzed:
             if isinstance(p, dict):
                 is_ai = is_ai_generated_photo(
                     p.get("tag", ""),
@@ -546,6 +615,18 @@ def sanitize_image_report_tags(img_report: Optional[Dict[str, Any]]) -> Optional
                     str(v_item.get("title") or ""),
                     str(v_item.get("description") or ""),
                 )
+        if isinstance(img_report.get("categories"), dict) and analyzed:
+            real_photos = [p for p in analyzed if isinstance(p, dict) and not p.get("is_blueprint") and not p.get("is_ai_generated")]
+            has_int = bool(img_report.get("has_interior_photos"))
+            bath_ps = [p.get("index") for p in real_photos if p.get("tag") == "🛁 Badezimmer & Sanitär"]
+            kitch_ps = [p.get("index") for p in real_photos if p.get("tag") == "🍳 Küche / EBK"]
+            enforce_missing_photo_null_scores(
+                img_report["categories"],
+                has_interior_real=has_int,
+                real_photos=real_photos,
+                bath_photos=bath_ps,
+                kitchen_photos=kitch_ps,
+            )
     return img_report
 
 
@@ -636,6 +717,7 @@ WICHTIGE PRÜFKRITERIEN:
    - Fenster & Dämmung (Rahmen z.B. Kunststoff/Holz, Isolierverglasung, Rollläden)
    - Elektrik & Heizung (Heizkörpertyp z.B. modern Flachheizkörper vs. alt Gussrippen, Schalterprogramm, Zählerschrank)
    - Wände & Decken (Malerbedarf, Risse, Feuchtigkeits-/Schimmelhinweise, Tapeten)
+   - WICHTIG ZU PUNKTZAHLEN (`score`): Wenn ein Bauteil (z. B. Bad, Küche, Böden, Fenster, Elektrik/Heizung, Wände) auf KEINEM echten Objektfoto sichtbar ist oder gar keine echten Innenfotos vorliegen, setze zwingend `"score": null` (NIEMALS eine geschätzte Mittelnote wie 4.0, 5.0 oder 6.0)!
 4. Kalkuliere realistische deutsche Handwerkerkosten (CaPEx) nach BKI-Standard für notwendige Modernisierungen vor Neuvermietung.
 5. QUELLENANGABE & BILDBELEGE FÜR JEDES CaPEx-GEWERK (SEHR WICHTIG!):
    - Prüfe kritisch: Welche Modernisierungskosten sind TATSÄCHLICH auf den Fotos sichtbar, und welche wären reine Baujahrs-/Sicherheitsmutmaßung?
@@ -1117,6 +1199,8 @@ _NON_INTERIOR_TAGS = {
     "📐 Bauzeichnung / Grundriss",
     "🗺️ Lageplan / Umgebungskarte",
     "🤖 KI-Visualisierung (Virtual Staging)",
+    "📄 Dokument / Info",
+    "❓ Nicht klassifizierbar",
 }
 
 _INTERIOR_TAGS = {
@@ -1142,7 +1226,7 @@ def _is_real_interior_photo(p_obj: Dict[str, Any]) -> bool:
     combined_meta = (
         f"{tag} {p_obj.get('description', '')} {' '.join(p_obj.get('findings') or [])}"
     ).lower()
-    non_int_words = ("fassade", "außenansicht", "lageplan", "umgebungskarte", "musterfoto", "kein objektbezug", "werbegrafik")
+    non_int_words = ("fassade", "außenansicht", "lageplan", "umgebungskarte", "musterfoto", "kein objektbezug", "werbegrafik", "marketinggrafik", "kontaktfolie", "qr-code", "dokument")
     return not any(m in combined_meta for m in non_int_words)
 
 
@@ -1334,11 +1418,9 @@ def analyze_property_images(
 
     # Live-Galerie nur nachladen, wenn im aktuellen Audit noch kein Exposé geladen wurde UND
     # entweder keine/max. 1 Vorschaubild vorliegen oder nur ein Search-Card-Kurztext existiert.
+    from app.llm_utils import is_search_card_summary
     expose_just_fetched = bool(property_data.get("_expose_fetched_live"))
-    is_card_summary_only = (
-        "Eckdaten des Objekts:" in str(full_description or "")
-        or "Portal: Immowelt (Exposé-ID:" in str(full_description or "")
-    )
+    is_card_summary_only = is_search_card_summary(full_description)
     needs_gallery_extract = (
         not expose_just_fetched
         and bool(portal_url)
@@ -1824,10 +1906,10 @@ def analyze_property_images(
                     p["description"] for p in real_photos
                     if any(w in (p.get("description", "") + " " + p.get("tag", "")).lower() for w in ["boden", "fliesen", "laminat", "parkett", "dielen", "teppich", "holzboden"])
                 ]
-                f_desc = floor_mentions[0][:140] if floor_mentions else "Solide Bodenbeläge in den Wohnbereichen sichtbar."
+                f_desc = floor_mentions[0][:140] if floor_mentions else ("Solide Bodenbeläge in den Wohnbereichen sichtbar." if has_interior_photos else "Keine Innenaufnahmen vorhanden.")
                 gem_categories["flooring"] = {
-                    "score": 7.5,
-                    "status": "Gepflegt" if has_interior_photos else "Nicht beurteilt",
+                    "score": 7.5 if has_interior_photos else None,
+                    "status": "Gepflegt" if has_interior_photos else "Nicht beurteilbar",
                     "findings": f_desc,
                     "cost": 0.0
                 }
@@ -1850,10 +1932,10 @@ def analyze_property_images(
                     p["description"] for p in real_photos
                     if any(w in (p.get("description", "") + " " + p.get("tag", "")).lower() for w in ["fenster", "rollladen", "verglasung", "fensterfront", "dachfenster"])
                 ]
-                w_desc = win_mentions[0][:140] if win_mentions else "Fenster wirken dem Baujahr entsprechend intakt."
+                w_desc = win_mentions[0][:140] if win_mentions else ("Fenster wirken dem Baujahr entsprechend intakt." if real_photos else "Keine echten Objektfotos vorhanden.")
                 gem_categories["windows"] = {
-                    "score": 7.5,
-                    "status": "Solider Zustand" if has_interior_photos else "Nicht beurteilt",
+                    "score": 7.5 if real_photos else None,
+                    "status": "Solider Zustand" if real_photos else "Nicht beurteilbar",
                     "findings": w_desc,
                     "cost": 0.0
                 }
@@ -1861,23 +1943,31 @@ def analyze_property_images(
             if "heating_electrics" not in gem_categories or not isinstance(gem_categories["heating_electrics"], dict) or not gem_categories["heating_electrics"].get("status"):
                 heat_mentions = [
                     p["description"] for p in real_photos
-                    if any(w in (p.get("description", "") + " " + p.get("tag", "")).lower() for w in ["heizung", "heizkörper", "kamin", "kaminofen", "infrarot", "sicherung", "elektrik"])
+                    if any(w in (p.get("description", "") + " " + p.get("tag", "")).lower() for w in ["heizung", "heizkörper", "kamin", "kaminofen", "infrarot", "sicherung", "elektrik", "zähler"])
                 ]
                 h_desc = heat_mentions[0][:140] if heat_mentions else "Heizungs- und Elektroinstallationen laut Exposé."
                 gem_categories["heating_electrics"] = {
-                    "score": 7.0,
-                    "status": "Funktionsfähig",
+                    "score": 7.0 if (has_interior_photos and heat_mentions) else None,
+                    "status": "Funktionsfähig" if (has_interior_photos and heat_mentions) else "Nicht beurteilbar",
                     "findings": h_desc,
                     "cost": 0.0
                 }
 
             if "walls_substance" not in gem_categories or not isinstance(gem_categories["walls_substance"], dict) or not gem_categories["walls_substance"].get("status"):
                 gem_categories["walls_substance"] = {
-                    "score": 7.5,
-                    "status": "Guter Zustand",
-                    "findings": "Keine strukturellen Schäden, Risse oder Feuchtigkeitsspuren auf den Fotos erkennbar.",
+                    "score": 7.5 if real_photos else None,
+                    "status": "Guter Zustand" if real_photos else "Nicht beurteilbar",
+                    "findings": "Keine strukturellen Schäden, Risse oder Feuchtigkeitsspuren auf den Fotos erkennbar." if real_photos else "Keine echten Objektfotos vorhanden.",
                     "cost": 0.0
                 }
+
+            enforce_missing_photo_null_scores(
+                gem_categories,
+                has_interior_real=has_interior_real,
+                real_photos=real_photos,
+                bath_photos=bath_photos,
+                kitchen_photos=kitchen_photos,
+            )
 
             # Sanitize detected findings
             clean_findings = []
@@ -2078,33 +2168,33 @@ def analyze_property_images(
     notice = None
     if not has_interior_photos:
         if is_renovierungsbeduerftig:
-            bad_score = 4.5
-            bad_status = "Vollsanierung kalkuliert"
+            bad_score = None
+            bad_status = "Nicht beurteilbar (Sanierung laut Exposé)"
             bad_findings = "Keine Innenraum-Fotos vorhanden. Aufgrund des im Exposé genannten Sanierungsbedarfs ist eine Bad-Sanierung einzuplanen."
             bad_cost = 5800.0
 
-            kitchen_score = 4.0
-            kitchen_status = "Keine EBK vorhanden"
+            kitchen_score = None
+            kitchen_status = "Nicht beurteilbar"
             kitchen_findings = "In den Bauzeichnungen ist keine Einbauküche dokumentiert. Neue Standard-EBK für Vermietung kalkuliert."
             kitchen_cost = 4500.0
 
-            floor_score = 5.0
-            floor_status = "Bodenbelagserneuerung nötig"
+            floor_score = None
+            floor_status = "Nicht beurteilbar"
             floor_findings = "Böden müssen vor Neuvermietung saniert bzw. mit Klick-Vinyl belegt werden."
             floor_cost = 2600.0
 
-            win_score = 6.5
-            win_status = "Prüfung bei Besichtigung"
+            win_score = None
+            win_status = "Nicht beurteilbar"
             win_findings = "Fensterzustand optisch nicht überprüfbar; mittelfristige Wartung einplanen."
             win_cost = 0.0
 
-            heat_score = 5.0
-            heat_status = "Elektrik-Überprüfung"
+            heat_score = None
+            heat_status = "Nicht beurteilbar"
             heat_findings = "FI-Schutzschalter und Schalterprogramm bei Sanierungsstau prüfen."
             heat_cost = 1560.0
 
-            wall_score = 4.5
-            wall_status = "Maler- & Spachtelarbeiten"
+            wall_score = None
+            wall_status = "Nicht beurteilbar"
             wall_findings = "Umfassender Maleraufwand vor Neuvermietung erforderlich."
             wall_cost = 1500.0
 
@@ -2116,7 +2206,7 @@ def analyze_property_images(
                 f"auf einer fundierten Komplettrenovierung vor Neuvermietung."
             )
 
-            overall_visual_score = 4.8
+            overall_visual_score = None
             condition_rating = "RENOVIERUNGSBEDUERFTIG"
             condition_label = "🟠 Renovierungsbedürftig / Hoher Sanierungsaufwand (Text-Befund)"
         else:
@@ -2124,39 +2214,39 @@ def analyze_property_images(
                 f"Hinweis: Das Inserat enthält ausschließlich {len(analyzed_photos)} Bauzeichnungen/Grundrisse und keine Innenraum-Fotos. "
                 f"Der kalkulierte Zustand basiert auf Baujahr und Exposé-Angaben."
             )
-            bad_score = 7.0
-            bad_status = "Zustand laut Baujahr"
+            bad_score = None
+            bad_status = "Nicht beurteilbar"
             bad_findings = "Keine Innenraum-Fotos im Inserat vorhanden (nur Grundrisse/Pläne)."
             bad_cost = 0.0
 
-            kitchen_score = 6.0
-            kitchen_status = "Keine EBK ersichtlich"
+            kitchen_score = None
+            kitchen_status = "Nicht beurteilbar"
             kitchen_findings = "EBK bei Besichtigung prüfen."
             kitchen_cost = 0.0
 
-            floor_score = 7.0
-            floor_status = "Böden laut Exposé"
+            floor_score = None
+            floor_status = "Nicht beurteilbar"
             floor_findings = "Zustand der Beläge vor Ort verifizieren."
             floor_cost = 0.0
 
-            win_score = 7.5
-            win_status = "Isolierverglasung"
+            win_score = None
+            win_status = "Nicht beurteilbar"
             win_findings = "Fenster bei Begehung sichten."
             win_cost = 0.0
 
-            heat_score = 7.0
-            heat_status = "Zentralheizung"
-            heat_findings = "Standard-Installation."
+            heat_score = None
+            heat_status = "Nicht beurteilbar"
+            heat_findings = "Heizung & Elektrik vor Ort prüfen."
             heat_cost = 0.0
 
-            wall_score = 7.0
-            wall_status = "Standard-Wandflächen"
+            wall_score = None
+            wall_status = "Nicht beurteilbar"
             wall_findings = "Kosmetischer Anstrich einplanen."
             wall_cost = round(living_space * 15.0, -1)
 
-            overall_visual_score = 6.9
-            condition_rating = "MODERNISIERUNGSBEDARF"
-            condition_label = "🟡 Solide (Keine Innenfotos - Pläne hinterlegt)"
+            overall_visual_score = None
+            condition_rating = "KEINE_INNENFOTOS"
+            condition_label = "🟡 Nicht beurteilbar (Keine Innenfotos - Pläne hinterlegt)"
     else:
         # Normal Photo-Based Due Diligence (Photos of rooms exist)
         # Category 1: Bathroom
@@ -2379,7 +2469,7 @@ def analyze_property_images(
         st, p_idx, ev = _fallback_provenance(["wohn", "schlaf", "zimmer", "flur"], "Wandflächen")
         visual_capex_items.append({
             "title": f"Maler- & Anstricharbeiten ({living_space:.0f} m²)",
-            "category": "Wände & Decken",
+            "category": "Wände & Bausubstanz",
             "urgency": "Sofort vor Neuvermietung",
             "cost": wall_cost,
             "source_type": st,

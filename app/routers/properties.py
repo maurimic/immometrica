@@ -682,10 +682,11 @@ def run_property_ai_audit(
     # Beim ersten KI-Audit (wenn noch kein ai_analysis in der Datenbank vorliegt),
     # bei fehlender description oder bei explizitem force_refresh:
     # immer die vollständigen Exposé-Daten und alle Galeriebilder live von der Portal-URL laden.
+    from app.llm_utils import is_search_card_summary, is_synthetic_or_truncated_title
+    is_card_stub = is_search_card_summary(description)
     has_existing_ai = bool(prop.get("ai_analysis"))
     needs_live_fetch = (
-        not description
-        or len(description.strip()) < 120
+        is_card_stub
         or force_refresh
         or (not has_existing_ai and not prop.get("gallery_images"))
     )
@@ -734,9 +735,9 @@ def run_property_ai_audit(
                                 update_vals.append(scout_pics[0])
                                 prop["image_url"] = scout_pics[0]
 
-                    # Auto-fix title if it was "Beschreibung"
+                    # Auto-fix title if it was generic, synthetic, or truncated
                     cur_title = (prop.get("title") or "").strip()
-                    if (not cur_title or cur_title.lower() == "beschreibung") and scout_res.get("title"):
+                    if scout_res.get("title") and (is_synthetic_or_truncated_title(cur_title) or force_refresh):
                         update_fields.append("title = ?")
                         update_vals.append(scout_res["title"])
                         prop["title"] = scout_res["title"]
@@ -805,15 +806,22 @@ def run_property_ai_audit(
                         prop["purchase_price"] = iw_price
 
                     if iw_res.get("images") and len(iw_res["images"]) > 0:
-                        iw_gallery_json = json.dumps(iw_res["images"], ensure_ascii=False)
-                        upd_fields.append("gallery_images = ?")
-                        upd_vals.append(iw_gallery_json)
-                        prop["gallery_images"] = iw_gallery_json
-                        cur_img = prop.get("image_url") or ""
-                        if not cur_img or "unsplash" in cur_img or "623472ee" in cur_img or len(cur_img) < 20:
-                            upd_fields.append("image_url = ?")
-                            upd_vals.append(iw_res["images"][0])
-                            prop["image_url"] = iw_res["images"][0]
+                        cur_gallery = []
+                        if prop.get("gallery_images"):
+                            try:
+                                cur_gallery = json.loads(prop["gallery_images"]) if isinstance(prop["gallery_images"], str) else prop["gallery_images"]
+                            except Exception:
+                                cur_gallery = []
+                        if len(iw_res["images"]) > len(cur_gallery or []) or is_card_stub or force_refresh:
+                            iw_gallery_json = json.dumps(iw_res["images"], ensure_ascii=False)
+                            upd_fields.append("gallery_images = ?")
+                            upd_vals.append(iw_gallery_json)
+                            prop["gallery_images"] = iw_gallery_json
+                            cur_img = prop.get("image_url") or ""
+                            if not cur_img or "unsplash" in cur_img or "623472ee" in cur_img or len(cur_img) < 20 or is_card_stub:
+                                upd_fields.append("image_url = ?")
+                                upd_vals.append(iw_res["images"][0])
+                                prop["image_url"] = iw_res["images"][0]
 
                     if iw_res.get("year_built") and (not prop.get("year_built") or prop.get("year_built") == 1980):
                         upd_fields.append("year_built = ?")
@@ -829,13 +837,13 @@ def run_property_ai_audit(
                         upd_vals.append(float(iw_res["land_area"]))
                         prop["land_area"] = float(iw_res["land_area"])
 
-                    if iw_res.get("rooms") and prop.get("rooms", 0) <= 0:
+                    if iw_res.get("rooms") and (prop.get("rooms", 0) <= 0 or (is_card_stub and float(iw_res["rooms"]) > 0)):
                         upd_fields.append("rooms = ?")
                         upd_vals.append(iw_res["rooms"])
                         prop["rooms"] = iw_res["rooms"]
 
                     cur_title = (prop.get("title") or "").strip()
-                    if (not cur_title or cur_title.lower() in ["beschreibung", "importiertes inserat"]) and iw_res.get("title"):
+                    if iw_res.get("title") and (is_synthetic_or_truncated_title(cur_title) or is_card_stub or force_refresh):
                         upd_fields.append("title = ?")
                         upd_vals.append(iw_res["title"])
                         prop["title"] = iw_res["title"]
@@ -845,6 +853,7 @@ def run_property_ai_audit(
                     conn.commit()
 
                     prop["_expose_fetched_live"] = True
+                    is_card_stub = is_search_card_summary(description)
                     fetch_res = {
                         "is_online": True,
                         "availability_status": "online",
@@ -852,6 +861,37 @@ def run_property_ai_audit(
                         "last_checked_at": now_str,
                         "description": description,
                         "details": fetched_details
+                    }
+                else:
+                    iw_status = int(iw_res.get("status_code") or 0)
+                    iw_err = str(iw_res.get("error") or "Immowelt Detail-Exposé nicht abrufbar")
+                    if iw_status in (404, 410):
+                        prop["is_online"] = 0
+                        prop["availability_status"] = "offline"
+                        prop["status_message"] = iw_err
+                        cursor.execute(
+                            "UPDATE properties SET is_online = 0, availability_status = 'offline', status_message = ?, last_checked_at = ? WHERE id = ?",
+                            (iw_err, now_str, property_id),
+                        )
+                        conn.commit()
+                    else:
+                        prop["_expose_fetch_blocked"] = True
+                        prop["_expose_blocked_reason"] = iw_err
+                        if is_card_stub:
+                            status_msg_blocked = f"Nur Suchkarten-Vorschau (Detail-Exposé blockiert: {iw_err[:120]})"
+                            prop["status_message"] = status_msg_blocked
+                            cursor.execute(
+                                "UPDATE properties SET status_message = ?, last_checked_at = ? WHERE id = ?",
+                                (status_msg_blocked, now_str, property_id),
+                            )
+                            conn.commit()
+                    fetch_res = {
+                        "is_online": iw_status not in (404, 410),
+                        "availability_status": "offline" if iw_status in (404, 410) else "unverified_bot_restricted",
+                        "status_message": iw_err,
+                        "last_checked_at": now_str,
+                        "description": "",
+                        "details": {},
                     }
 
             if not fetch_res:
@@ -971,6 +1011,21 @@ def run_property_ai_audit(
         image_analysis=img_report,
         deep_analysis=use_deep_text,
     )
+    if prop.get("_expose_fetch_blocked") and is_card_stub:
+        blocked_reason = str(prop.get("_expose_blocked_reason") or "Bot-Schutz / API-Limit")
+        report["expose_blocked"] = True
+        report["expose_blocked_reason"] = blocked_reason
+        risk_list = report.setdefault("risks", [])
+        if not any("suchkarten-vorschau" in str(r.get("title", "")).lower() for r in risk_list):
+            risk_list.insert(0, {
+                "category": "DATENQUALITÄT",
+                "severity": "HIGH",
+                "badge": "⚠️ Nur Suchkarten-Daten",
+                "title": "Detail-Exposé blockiert: Nur Suchkarten-Vorschau ausgewertet",
+                "description": f"Die vollständige Exposé-Seite konnte nicht geladen werden ({blocked_reason}). Titel, Beschreibung und Fotos stammen nur aus der Suchkarten-Vorschau.",
+                "impact": "Wichtige Angaben (Miete, Hausgeld, Sanierungsstand, restliche Fotos) können fehlen.",
+                "action": "Inserat direkt über den Portallink öffnen oder KI-Audit nach Credit-Reset neu starten.",
+            })
 
     # Stufe 2: Smart Vision Gating (Prüfung: Ist die Immobilie laut Textanalyse kaufenswert / interessant?)
     text_score = float(report.get("score") or 0.0)

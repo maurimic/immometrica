@@ -120,6 +120,8 @@ def get_oneprovider_token_rates(model_or_provider_str: str) -> Tuple[float, floa
     - claude-sonnet-5-5 ($2.00 / $10.00): ~1,84 EUR Input / 9,20 EUR Output
     """
     s = str(model_or_provider_str or "").lower()
+    if "qwen3.8-max" in s:
+        return 1.52, 4.55
     if "qwen3.8-flash" in s or "qwen" in s:
         return 0.11, 0.35
     if "deepseek" in s:
@@ -368,6 +370,20 @@ def execute_search_profile(profile_id: int, force: bool = False) -> Dict[str, An
             metrics = ai_report.get("metrics") or {}
             insights = ai_report.get("insights") or {}
             tu_ai = ai_report.get("token_usage") or {}
+            # Sync refreshed title/location if live exposé upgraded the search-card stub
+            try:
+                c_sync = get_connection()
+                row_sync = c_sync.cursor().execute("SELECT title, city, address FROM properties WHERE id = ?", (prop_id,)).fetchone()
+                c_sync.close()
+                if row_sync:
+                    if row_sync[0]:
+                        deal["title"] = row_sync[0]
+                    if row_sync[1]:
+                        deal["city"] = row_sync[1]
+                    if row_sync[2]:
+                        deal["address"] = row_sync[2]
+            except Exception:
+                pass
             t_p = int(tu_ai.get("prompt_tokens") or 0)
             t_c = int(tu_ai.get("candidates_tokens") or 0)
             text_prompt_tokens += t_p
@@ -523,8 +539,8 @@ def execute_search_profile(profile_id: int, force: bool = False) -> Dict[str, An
             rejection_text = "; ".join(reasons) if reasons else "Kriterien des Ankaufsprofils nicht erfüllt"
 
             # Do not permanently poison seen_listings if Stage 3 hit a transient portal bot-block rather than real offline/junk
-            is_transient_block = False
-            if ai_report.get("knockout_reason") == "MISSING_DESCRIPTION":
+            is_transient_block = bool(ai_report.get("expose_blocked"))
+            if not is_transient_block and ai_report.get("knockout_reason") == "MISSING_DESCRIPTION":
                 try:
                     c_chk = get_connection()
                     cur_chk = c_chk.cursor()
@@ -689,20 +705,26 @@ def execute_search_profile(profile_id: int, force: bool = False) -> Dict[str, An
                 logger.info(f"Final Gatekeeper: Deal #{prop_id} rejected from alerts/telegram ({rej}).")
                 continue
 
-        mark_listing_seen(portal_url, profile_id, "qualified")
+        expose_blocked = bool(ai_report.get("expose_blocked"))
+        if not expose_blocked:
+            mark_listing_seen(portal_url, profile_id, "qualified")
         has_real_interior = (
             not vision_failed_flag
             and isinstance(img_report, dict)
             and bool(img_report.get("has_interior_photos"))
         )
         can_promote_merkliste = (
-            has_real_interior
+            not expose_blocked
+            and has_real_interior
             and visual_score is not None
             and visual_score >= 6.0
             and (audited_score >= 8.0 or visual_score >= 8.5)
         )
         target_stage = "merkliste" if can_promote_merkliste else "neu"
-        qualification_text = f"Qualifiziert: Score {audited_score:.1f}/10, Rendite {audited_yield:.1f}%, Cashflow {audited_cashflow:+,.0f} €/M"
+        if expose_blocked:
+            qualification_text = f"Nur Suchkarten-Vorschau (Exposé blockiert): Score {audited_score:.1f}/10, Rendite {audited_yield:.1f}%"
+        else:
+            qualification_text = f"Qualifiziert: Score {audited_score:.1f}/10, Rendite {audited_yield:.1f}%, Cashflow {audited_cashflow:+,.0f} €/M"
         conn = get_connection()
         c = conn.cursor()
         if ai_report:
@@ -750,6 +772,8 @@ def execute_search_profile(profile_id: int, force: bool = False) -> Dict[str, An
                 f"Cashflow: {audited_cashflow:+,.0f} €/M bei {audited_yield:.1f}% Rendite. "
                 f"CaPEx ca. {audited_capex:,.0f} €."
             )
+        if expose_blocked:
+            ai_verdict = f"⚠️ Nur Suchkarten-Vorschau (Detail-Exposé durch Bot-Schutz blockiert) • {ai_verdict}"
 
         # Dispatch Telegram Alert with verified audited numbers
         sent_tg = False

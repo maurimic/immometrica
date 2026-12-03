@@ -1223,7 +1223,7 @@
                                 <span>🚿</span> Bad & Sanitär
                               </span>
                               <span class="px-1.5 py-0.2 rounded text-[10px] font-bold font-mono shrink-0"
-                                    :class="(selectedProperty.image_analysis.categories?.bathroom?.score ?? 0) >= 7.5 ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300' : 'bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300'"
+                                    :class="categoryBadgeClass(selectedProperty.image_analysis.categories?.bathroom?.score)"
                                     x-text="`${selectedProperty.image_analysis.categories?.bathroom?.score ?? '-'} / 10`">
                               </span>
                             </div>
@@ -1249,7 +1249,7 @@
                                 <span>🍳</span> Küche & EBK
                               </span>
                               <span class="px-1.5 py-0.2 rounded text-[10px] font-bold font-mono shrink-0"
-                                    :class="(selectedProperty.image_analysis.categories?.kitchen?.score ?? 0) >= 7.5 ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300' : 'bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300'"
+                                    :class="categoryBadgeClass(selectedProperty.image_analysis.categories?.kitchen?.score)"
                                     x-text="`${selectedProperty.image_analysis.categories?.kitchen?.score ?? '-'} / 10`">
                               </span>
                             </div>
@@ -1275,7 +1275,7 @@
                                 <span>🪵</span> Böden & Beläge
                               </span>
                               <span class="px-1.5 py-0.2 rounded text-[10px] font-bold font-mono shrink-0"
-                                    :class="(selectedProperty.image_analysis.categories?.flooring?.score ?? 0) >= 7.5 ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300' : 'bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300'"
+                                    :class="categoryBadgeClass(selectedProperty.image_analysis.categories?.flooring?.score)"
                                     x-text="`${selectedProperty.image_analysis.categories?.flooring?.score ?? '-'} / 10`">
                               </span>
                             </div>
@@ -1301,7 +1301,7 @@
                                 <span>🪟</span> Fenster & Dämmung
                               </span>
                               <span class="px-1.5 py-0.2 rounded text-[10px] font-bold font-mono shrink-0"
-                                    :class="(selectedProperty.image_analysis.categories?.windows?.score ?? 0) >= 7.5 ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300' : 'bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300'"
+                                    :class="categoryBadgeClass(selectedProperty.image_analysis.categories?.windows?.score)"
                                     x-text="`${selectedProperty.image_analysis.categories?.windows?.score ?? '-'} / 10`">
                               </span>
                             </div>
@@ -1327,7 +1327,7 @@
                                 <span>⚡</span> Elektrik & Heizung
                               </span>
                               <span class="px-1.5 py-0.2 rounded text-[10px] font-bold font-mono shrink-0"
-                                    :class="(selectedProperty.image_analysis.categories?.heating_electrics?.score ?? 0) >= 7.5 ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300' : 'bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300'"
+                                    :class="categoryBadgeClass(selectedProperty.image_analysis.categories?.heating_electrics?.score)"
                                     x-text="`${selectedProperty.image_analysis.categories?.heating_electrics?.score ?? '-'} / 10`">
                               </span>
                             </div>
@@ -1353,7 +1353,7 @@
                                 <span>🧱</span> Wände & Bausubstanz
                               </span>
                               <span class="px-1.5 py-0.2 rounded text-[10px] font-bold font-mono shrink-0"
-                                    :class="(selectedProperty.image_analysis.categories?.walls_substance?.score ?? 0) >= 7.5 ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300' : 'bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300'"
+                                    :class="categoryBadgeClass(selectedProperty.image_analysis.categories?.walls_substance?.score)"
                                     x-text="`${selectedProperty.image_analysis.categories?.walls_substance?.score ?? '-'} / 10`">
                               </span>
                             </div>

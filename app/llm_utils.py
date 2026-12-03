@@ -15,18 +15,19 @@ from app.database import get_system_setting
 _MODEL_CHAINS: Dict[str, Dict[bool, Dict[str, List[str]]]] = {
     "text": {
         False: {
-            "oneprovider": ["claude-haiku-5-5", "gpt-6-luna", "deepseek-v4.1-flash", "qwen3.8-flash"],
+            "oneprovider": ["deepseek-v4-flash-vision-exp", "deepseek-v4.1-flash", "qwen3.8-flash", "claude-haiku-5-5", "gpt-6-luna"],
             "gemini": ["gemini-flash-lite-latest", "gemini-3.5-flash-lite", "gemini-flash-latest"],
             "openai": ["gpt-4o-mini"],
         },
         True: {
             "oneprovider": [
+                "claude-sonnet-5-5",
+                "deepseek-v4-flash-vision-exp",
+                "deepseek-v4.1-flash",
+                "qwen3.8-max",
                 "gemini-3.8-flash",
                 "gpt-6.1-terra",
-                "claude-sonnet-5-5",
                 "gemini-4-hydrogen",
-                "claude-haiku-5-5",
-                "gpt-6-luna",
             ],
             "gemini": ["gemini-3.8-flash", "gemini-flash-latest", "gemini-3.5-flash-lite", "gemini-flash-lite-latest"],
             "openai": ["gpt-4o", "gpt-4o-mini"],
@@ -34,18 +35,18 @@ _MODEL_CHAINS: Dict[str, Dict[bool, Dict[str, List[str]]]] = {
     },
     "vision": {
         False: {
-            "oneprovider": ["claude-haiku-5-5", "qwen3.8-flash", "gpt-6-luna", "deepseek-v4.1-flash"],
+            "oneprovider": ["deepseek-v4-flash-vision-exp", "qwen3.8-flash", "deepseek-v4.1-flash", "claude-haiku-5-5", "gpt-6-luna"],
             "gemini": ["gemini-flash-latest", "gemini-flash-lite-latest", "gemini-3.5-flash-lite"],
         },
         True: {
             "oneprovider": [
+                "claude-sonnet-5-5",
+                "deepseek-v4-flash-vision-exp",
+                "qwen3.8-max",
+                "qwen3.8-flash",
                 "gemini-3.8-flash",
                 "gpt-6.1-terra",
-                "claude-sonnet-5-5",
                 "gemini-4-hydrogen",
-                "qwen3.8-flash",
-                "claude-haiku-5-5",
-                "gpt-6-luna",
             ],
             "gemini": ["gemini-3.8-flash", "gemini-flash-latest", "gemini-3.5-flash-lite", "gemini-flash-lite-latest"],
         },
@@ -92,6 +93,58 @@ def is_complex_listing_text(title: str = "", description: str = "") -> bool:
     """Detect complex listings (MFH, Erbbaurecht, Paket-Deals, etc.) that benefit from deep text reasoning."""
     haystack = f"{title or ''} {description or ''}".lower()
     return any(kw in haystack for kw in _COMPLEX_LISTING_KEYWORDS)
+
+
+_SEARCH_CARD_MARKERS = (
+    "eckdaten des objekts:",
+    "portal: immowelt (exposé-id:",
+    "portal: immowelt (expose-id:",
+    "portal: kleinanzeigen",
+    "portal: immoscout",
+)
+
+_GENERIC_TITLE_PATTERNS = {
+    "importiertes inserat",
+    "inserat",
+    "beschreibung",
+    "expose",
+    "exposé",
+    "immowelt angebot",
+    "kleinanzeigen inserat",
+    "immoscout inserat",
+    "wohnung zum kauf",
+    "eigentumswohnung",
+    "etagenwohnung",
+    "maisonette zum kauf",
+    "penthouse zum kauf",
+    "haus zum kauf",
+}
+
+
+def is_search_card_summary(description: Optional[str]) -> bool:
+    """Return True if description is missing, very short, truncated teaser, or a synthetic search-card stub."""
+    text = (description or "").strip()
+    if len(text) < 80:
+        return True
+    if len(text) < 220 and (text.endswith("...") or text.endswith("…")):
+        return True
+    low = text.lower()
+    return any(marker in low for marker in _SEARCH_CARD_MARKERS)
+
+
+def is_synthetic_or_truncated_title(title: Optional[str]) -> bool:
+    """Return True if title is a placeholder, synthetic card fallback, or truncated teaser."""
+    t = (title or "").strip()
+    if not t or len(t) < 6:
+        return True
+    low = t.lower()
+    if low in _GENERIC_TITLE_PATTERNS:
+        return True
+    if t.endswith("...") or t.endswith("…"):
+        return True
+    if re.match(r"^gepflegte\s+\d+(?:[.,]\d+)?-zimmer-", low):
+        return True
+    return False
 
 
 def post_oneprovider_chat(
