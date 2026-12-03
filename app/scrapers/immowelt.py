@@ -20,8 +20,9 @@ from datetime import datetime
 logger = logging.getLogger("immometrica.scraper.immowelt")
 
 _GATEWAY_LOCK = threading.Lock()
-_DIRECT_BLOCKED_UNTIL: float = 0.0
+_DIRECT_BLOCKED_UNTIL: Dict[str, float] = {"expose": 0.0, "search": 0.0}
 _STANDARD_BLOCKED_UNTIL: float = 0.0
+_GATEWAY_QUOTA_EXHAUSTED_UNTIL: float = 0.0
 _EXPOSE_CACHE: Dict[str, tuple] = {}
 _SEARCH_HTML_CACHE: Dict[str, tuple] = {}
 _EXPOSE_CACHE_TTL_SEC = 600.0
@@ -33,10 +34,12 @@ _SEARCH_CACHE_MAX = 60
 
 def reset_immowelt_gateway_state() -> None:
     """Clears in-memory Immowelt cooldowns and TTL caches (useful for tests/resets)."""
-    global _DIRECT_BLOCKED_UNTIL, _STANDARD_BLOCKED_UNTIL
+    global _STANDARD_BLOCKED_UNTIL, _GATEWAY_QUOTA_EXHAUSTED_UNTIL
     with _GATEWAY_LOCK:
-        _DIRECT_BLOCKED_UNTIL = 0.0
+        _DIRECT_BLOCKED_UNTIL["expose"] = 0.0
+        _DIRECT_BLOCKED_UNTIL["search"] = 0.0
         _STANDARD_BLOCKED_UNTIL = 0.0
+        _GATEWAY_QUOTA_EXHAUSTED_UNTIL = 0.0
         _EXPOSE_CACHE.clear()
         _SEARCH_HTML_CACHE.clear()
 
@@ -142,7 +145,7 @@ def fetch_immowelt_html(url: str, timeout: float = 12.0, allow_gateway: bool = T
        with a 15-minute cooldown if the current IP is DataDome-blocked.
     3. Managed Scraping Gateway fallback (ScraperAPI standard 10cr -> premium 20cr only on block).
     """
-    global _DIRECT_BLOCKED_UNTIL, _STANDARD_BLOCKED_UNTIL
+    global _STANDARD_BLOCKED_UNTIL, _GATEWAY_QUOTA_EXHAUSTED_UNTIL
 
     scraper_key = (os.getenv("SCRAPER_API_KEY") or os.getenv("SCRAPING_API_KEY") or "").strip()
     service = os.getenv("SCRAPING_SERVICE", "scraperapi").strip().lower()
@@ -151,41 +154,43 @@ def fetch_immowelt_html(url: str, timeout: float = 12.0, allow_gateway: bool = T
     can_use_gateway = bool(allow_gateway and scraper_key and gateway_enabled)
     direct_first = os.getenv("SCRAPER_DIRECT_FIRST", "1").strip().lower() not in ("0", "false", "no")
     premium_mode = os.getenv("SCRAPER_PREMIUM_MODE", "fallback").strip().lower()
+    url_scope = "expose" if "/expose/" in (url or "").lower() else "search"
 
     # 1. Custom HTTP/HTTPS Proxy (e.g. Bright Data, Smartproxy, Webshare)
     if proxy_url:
         proxies = {"http": proxy_url, "https": proxy_url}
         return requests.get(url, headers=BROWSER_HEADERS, proxies=proxies, timeout=timeout)
 
-    # 2. Tier 1 (0 Credits): Try Direct Request First when enabled or when no gateway is available
+    # 2. Tier 1 (0 Credits): Try Direct Request First when enabled or when gateway is unavailable/exhausted
     last_direct_resp: Optional[requests.Response] = None
     last_direct_err: Optional[Exception] = None
-    if direct_first or not can_use_gateway:
-        now_m = time.monotonic()
-        with _GATEWAY_LOCK:
-            in_direct_cooldown = can_use_gateway and (now_m < _DIRECT_BLOCKED_UNTIL)
+    now_m = time.monotonic()
+    with _GATEWAY_LOCK:
+        gateway_quota_exhausted = now_m < _GATEWAY_QUOTA_EXHAUSTED_UNTIL
+        in_direct_cooldown = can_use_gateway and (not gateway_quota_exhausted) and (now_m < _DIRECT_BLOCKED_UNTIL.get(url_scope, 0.0))
 
+    if direct_first or not can_use_gateway or gateway_quota_exhausted:
         if not in_direct_cooldown:
             try:
-                direct_timeout = min(float(timeout or 12.0), 8.0) if can_use_gateway else float(timeout or 12.0)
+                direct_timeout = min(float(timeout or 12.0), 8.0) if (can_use_gateway and not gateway_quota_exhausted) else float(timeout or 12.0)
                 direct_resp = requests.get(url, headers=BROWSER_HEADERS, timeout=direct_timeout)
-                if not _is_blocked_immowelt_response(direct_resp) or not can_use_gateway:
+                if not _is_blocked_immowelt_response(direct_resp) or not can_use_gateway or gateway_quota_exhausted:
                     with _GATEWAY_LOCK:
-                        _DIRECT_BLOCKED_UNTIL = 0.0
+                        _DIRECT_BLOCKED_UNTIL[url_scope] = 0.0
                     return direct_resp
                 last_direct_resp = direct_resp
             except requests.RequestException as req_err:
                 last_direct_err = req_err
-                if not can_use_gateway:
+                if not can_use_gateway or gateway_quota_exhausted:
                     raise
 
-            if can_use_gateway:
+            if can_use_gateway and not gateway_quota_exhausted:
                 with _GATEWAY_LOCK:
-                    _DIRECT_BLOCKED_UNTIL = time.monotonic() + _BLOCK_COOLDOWN_SEC
-                logger.info("Direct Immowelt request blocked/restricted; falling back to scraping gateway...")
+                    _DIRECT_BLOCKED_UNTIL[url_scope] = time.monotonic() + _BLOCK_COOLDOWN_SEC
+                logger.info("Direct Immowelt %s request blocked/restricted; falling back to scraping gateway...", url_scope)
 
     # 3. Managed Scraping Gateway API (ScraperAPI / ZenRows / ScrapingBee)
-    if can_use_gateway:
+    if can_use_gateway and not gateway_quota_exhausted:
         encoded_url = urllib.parse.quote(url, safe="")
         gateway_timeout = max(float(timeout or 12.0), 35.0)
 
@@ -215,12 +220,16 @@ def fetch_immowelt_html(url: str, timeout: float = 12.0, allow_gateway: bool = T
                 except requests.RequestException:
                     std_resp = None
 
+                if std_resp is not None and is_scraper_quota_response(std_resp):
+                    with _GATEWAY_LOCK:
+                        _GATEWAY_QUOTA_EXHAUSTED_UNTIL = time.monotonic() + _BLOCK_COOLDOWN_SEC
+                    return std_resp
+
                 if std_resp is not None and (
-                    is_scraper_quota_response(std_resp)
-                    or not _is_blocked_immowelt_response(std_resp)
+                    not _is_blocked_immowelt_response(std_resp)
                     or premium_mode == "never"
                 ):
-                    if not _is_blocked_immowelt_response(std_resp) and not is_scraper_quota_response(std_resp):
+                    if not _is_blocked_immowelt_response(std_resp):
                         with _GATEWAY_LOCK:
                             _STANDARD_BLOCKED_UNTIL = 0.0
                     return std_resp
@@ -232,7 +241,11 @@ def fetch_immowelt_html(url: str, timeout: float = 12.0, allow_gateway: bool = T
         if premium_mode != "never":
             prem_url = f"https://api.scraperapi.com?api_key={scraper_key}&url={encoded_url}&country_code=de&premium=true{render_param}"
             logger.info("Routing Immowelt request through scraperapi premium gateway...")
-            return requests.get(prem_url, timeout=gateway_timeout)
+            prem_resp = requests.get(prem_url, timeout=gateway_timeout)
+            if prem_resp is not None and is_scraper_quota_response(prem_resp):
+                with _GATEWAY_LOCK:
+                    _GATEWAY_QUOTA_EXHAUSTED_UNTIL = time.monotonic() + _BLOCK_COOLDOWN_SEC
+            return prem_resp
 
         if std_resp is not None:
             return std_resp
@@ -854,6 +867,24 @@ def _fetch_immowelt_expose_uncached(clean_url: str, allow_gateway: bool = True) 
                     sec_val = desc_sec.get(extra_key)
                 if isinstance(sec_val, dict):
                     sec_body = str(sec_val.get("description") or sec_val.get("text") or "").strip()
+                    if extra_key == "features" and not sec_body:
+                        feat_lines: List[str] = []
+                        feat_det = sec_val.get("details") if isinstance(sec_val.get("details"), dict) else {}
+                        for cat in (feat_det.get("categories") or []):
+                            if not isinstance(cat, dict):
+                                continue
+                            cat_title = str(cat.get("title") or "").strip()
+                            cat_elems = [str(el.get("value") or "").strip() for el in (cat.get("elements") or []) if isinstance(el, dict) and el.get("value")]
+                            if cat_elems:
+                                feat_lines.append(f"{cat_title}: {', '.join(cat_elems)}" if cat_title else ", ".join(cat_elems))
+                        add_text = str(feat_det.get("additionalText") or "").strip()
+                        if add_text:
+                            feat_lines.append(add_text)
+                        if not feat_lines:
+                            prev_elems = [str(pv.get("value") or "").strip() for pv in (sec_val.get("preview") or []) if isinstance(pv, dict) and pv.get("value")]
+                            if prev_elems:
+                                feat_lines.append(", ".join(prev_elems))
+                        sec_body = "\n".join(feat_lines).strip()
                     if sec_body and sec_body not in (main_desc or "") and sec_body not in area_desc and sec_body not in ext_desc:
                         extra_blocks.append(f"\n\n{sec_val.get('headline') or extra_label}:\n{sec_body}")
                 elif isinstance(sec_val, str) and sec_val.strip():
@@ -861,33 +892,46 @@ def _fetch_immowelt_expose_uncached(clean_url: str, allow_gateway: bool = True) 
                     if sec_body not in (main_desc or "") and sec_body not in area_desc and sec_body not in ext_desc:
                         extra_blocks.append(f"\n\n{extra_label}:\n{sec_body}")
 
+            # Include buyer commission from structured price section if not already in text
+            price_sec = sections.get("price") if isinstance(sections, dict) else {}
+            comm_fee = ((price_sec.get("base") or {}).get("commissionFee") or {}) if isinstance(price_sec, dict) else {}
+            comm_label = str(comm_fee.get("label") or "Provision").strip() if isinstance(comm_fee, dict) else ""
+            comm_val = str(comm_fee.get("value") or "").strip() if isinstance(comm_fee, dict) else ""
+            if comm_val and "provision" not in (main_desc or "").lower() and "provision" not in ext_desc.lower():
+                extra_blocks.append(f"\n\n💰 {comm_label or 'Provision'}:\n{comm_val}")
+
             full_desc_raw = (main_desc or "") + area_desc + ext_desc + "".join(extra_blocks)
             # Clean HTML tags like <br> -> newline
             full_desc = re.sub(r'<br\s*/?>', '\n', full_desc_raw, flags=re.IGNORECASE)
             full_desc = re.sub(r'<[^>]+>', '', full_desc).strip()
 
-            # B. Title (prefer real expose headline over generic hardFacts title)
+            # B. Title (prefer real expose headline from mainDescription/description/header over SEO <title>)
             hardfacts = sections.get("hardFacts") or sections.get("hardfacts") or {}
             header_sec = sections.get("header") if isinstance(sections, dict) else {}
+            main_desc_sec = sections.get("mainDescription") if isinstance(sections, dict) else {}
             hf_title = str(hardfacts.get("title") or "").strip() if isinstance(hardfacts, dict) else ""
             header_title = str(header_sec.get("title") or "").strip() if isinstance(header_sec, dict) else ""
+            main_headline = str(main_desc_sec.get("headline") or "").strip() if isinstance(main_desc_sec, dict) else ""
+            desc_headline = str(desc_sec.get("headline") or "").strip() if isinstance(desc_sec, dict) else ""
             raw_title_cand = str(classified.get("title") or "").strip()
             generic_hf_titles = {"wohnung zum kauf", "eigentumswohnung", "haus zum kauf", "einfamilienhaus", "mehrfamilienhaus", "grundstück zum kauf"}
 
             soup_expose = BeautifulSoup(html, "html.parser")
             h1_el = soup_expose.find("h1")
             h1_title = h1_el.get_text(" ", strip=True) if h1_el else ""
+            if any(noise in h1_title.lower() for noise in ("mtl. finanzieren", "anruf-kontakt-funktion")):
+                h1_title = ""
             og_title_el = soup_expose.find("meta", attrs={"property": "og:title"})
             og_title = str(og_title_el.get("content") or "").split("|")[0].strip() if og_title_el else ""
 
             raw_title = ""
-            for cand in (header_title, raw_title_cand, h1_title, og_title, hf_title):
+            for cand in (main_headline, desc_headline, header_title, raw_title_cand, h1_title, og_title, hf_title):
                 c_clean = re.sub(r'<[^>]+>', ' ', cand or '').strip()
                 if c_clean and len(c_clean) <= 140 and c_clean.lower() not in generic_hf_titles:
                     raw_title = c_clean
                     break
             if not raw_title:
-                raw_title = hf_title or raw_title_cand or h1_title or og_title
+                raw_title = og_title or hf_title or raw_title_cand or h1_title
 
             clean_t = re.sub(r'<[^>]+>', ' ', raw_title).strip()
             if len(clean_t) > 120:
@@ -896,8 +940,9 @@ def _fetch_immowelt_expose_uncached(clean_url: str, allow_gateway: bool = True) 
             else:
                 title = clean_t or f"Immowelt Exposé #{expose_id[:8]}"
 
-            # C. Gallery Images (skip small broker portraits/logos, allow valid CDN domains)
-            images_raw = classified.get("domains", {}).get("medias", {}).get("images", [])
+            # C. Gallery Images + Floorplans (skip small broker portraits/logos, allow valid CDN domains)
+            medias_sec = classified.get("domains", {}).get("medias", {}) or {}
+            images_raw = list(medias_sec.get("images") or []) + list(medias_sec.get("floorplans") or [])
             gallery_images = []
             for im in images_raw:
                 u = im.get("url") if isinstance(im, dict) else (im if isinstance(im, str) else None)
@@ -1042,6 +1087,7 @@ def _fetch_immowelt_expose_uncached(clean_url: str, allow_gateway: bool = True) 
             cert_features = cert_obj.get("features") or []
             cert_type = None
             validity = ""
+            heating_year = None
             for cf in cert_features:
                 ct = cf.get("type", "")
                 cv = cf.get("value", "")
@@ -1051,6 +1097,13 @@ def _fetch_immowelt_expose_uncached(clean_url: str, allow_gateway: bool = True) 
                     validity = cv
                 elif ct == "primaryEnergySource":
                     energy_carrier = cv
+                elif ct == "yearOfConstructionHeating":
+                    m_hy = re.search(r"(\d{4})", str(cv or ""))
+                    if m_hy:
+                        try:
+                            heating_year = int(m_hy.group(1))
+                        except Exception:
+                            pass
 
             scales = cert_obj.get("scales") or []
             scale_obj = scales[0] if scales else {}
@@ -1076,6 +1129,7 @@ def _fetch_immowelt_expose_uncached(clean_url: str, allow_gateway: bool = True) 
                 "primary_energy_source": energy_carrier or "Gas",
                 "heating_type": heating_type or "Etagenheizung",
                 "year_built": year_built_val,
+                "heating_year": heating_year,
                 "validity": validity or None,
                 "scale_segments": [
                     {"label": "A+", "range": "< 30", "color": "#16a34a"},
@@ -1098,7 +1152,9 @@ def _fetch_immowelt_expose_uncached(clean_url: str, allow_gateway: bool = True) 
                 "Grundstücksfläche": f"{land_area_val:.1f} m²" if land_area_val else "",
                 "Zimmer": str(rooms_val) if rooms_val else "",
                 "Baujahr": str(year_built_val) if year_built_val else "",
+                "Baujahr Heizung": str(heating_year) if heating_year else "",
                 "Heizungsart": heating_type or "",
+                "Provision": comm_val or "",
                 "energy_certificate": energy_data,
             }
             details_dict = {k: v for k, v in details_dict.items() if v}
