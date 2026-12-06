@@ -456,9 +456,14 @@ document.addEventListener('alpine:init', () => {
       if (this.filters.min_price !== '' && this.filters.min_price !== null && this.filters.min_price !== undefined) {
         payload.min_price = parseFloat(this.filters.min_price);
       }
+      if (this.filters.foreclosure_only) {
+        payload.foreclosure_only = true;
+      }
 
       const yieldInfo = payload.min_yield ? ` (≥ ${payload.min_yield}% Rendite)` : '';
-      this.scrapeStatusMsg = `Durchsuche Live-Portale (Kleinanzeigen, Immowelt, ImmoScout24) nach passenden Angeboten in ${cityToScrape}${yieldInfo}...`;
+      this.scrapeStatusMsg = this.filters.foreclosure_only
+        ? `Durchsuche ZVG-Portal (Zwangsversteigerungen) in ${cityToScrape}${yieldInfo}...`
+        : `Durchsuche Live-Portale (Kleinanzeigen, ImmoScout24, ZVG-Portal) nach passenden Angeboten in ${cityToScrape}${yieldInfo}...`;
 
       try {
         const res = this.handleAuthResponse(await fetch('/api/properties/live-scrape', {
@@ -515,6 +520,8 @@ document.addEventListener('alpine:init', () => {
         return 'bg-blue-50 dark:bg-blue-950/80 text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-800 hover:bg-blue-100';
       } else if (p.includes('immowelt')) {
         return 'bg-teal-50 dark:bg-teal-950/80 text-teal-700 dark:text-teal-300 border-teal-200 dark:border-teal-800 hover:bg-teal-100';
+      } else if (p.includes('zvg')) {
+        return 'bg-purple-50 dark:bg-purple-950/80 text-purple-800 dark:text-purple-300 border-purple-200 dark:border-purple-800 hover:bg-purple-100';
       } else if (p.includes('kleinanzeigen')) {
         return 'bg-amber-50 dark:bg-amber-950/80 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800 hover:bg-amber-100';
       }

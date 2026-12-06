@@ -30,7 +30,12 @@ from app.database import (
     get_seen_listing_urls,
     clear_seen_listings_for_profile
 )
-from app.scraper import scrape_multi_portal_deals, scrape_live_deals_kleinanzeigen, import_scraped_deals_returning_ids
+from app.scraper import (
+    scrape_multi_portal_deals,
+    scrape_live_deals_kleinanzeigen,
+    import_scraped_deals_returning_ids,
+    get_active_search_portals,
+)
 from app.telegram_notifier import send_deal_telegram_alert
 
 logger = logging.getLogger("immometrica.search_agent")
@@ -177,15 +182,17 @@ def execute_search_profile(profile_id: int, force: bool = False) -> Dict[str, An
     min_living_space = float(profile.get("min_living_space") or 0.0)
     property_type = (profile.get("property_type") or "all").lower().strip()
 
-    logger.info(f"Running search profile #{profile_id} '{profile['name']}' for {city or postal_code} across portals...")
+    active_portals = get_active_search_portals()
+    logger.info(f"Running search profile #{profile_id} '{profile['name']}' for {city or postal_code} across portals {active_portals}...")
 
     # Load seen URLs for this profile to prevent re-crawling identical deals
     seen_urls = get_seen_listing_urls(profile_id)
 
-    # 1. Multi-Portal Meta-Search (Kleinanzeigen, ImmoScout24, Immowelt)
+    # 1. Multi-Portal Meta-Search (Kleinanzeigen, ImmoScout24, und Immowelt nur mit aktivem API-Key/Proxy)
     scraped_deals = scrape_multi_portal_deals(
         city=city,
         query=search_query,
+        portals=active_portals,
         max_results=50,
         exclude_urls=seen_urls,
         postal_code=postal_code,
@@ -876,6 +883,8 @@ def execute_search_profile(profile_id: int, force: bool = False) -> Dict[str, An
         "total_tokens_used": total_tokens_used,
         "estimated_cost_eur": estimated_cost_eur,
         "is_oneprovider": is_oneprovider,
+        "active_portals": active_portals,
+        "immowelt_skipped": ("immowelt" not in active_portals),
         "qualified_deals": len(qualified_deals),
         "new_alerts": new_alerts_count,
         "timestamp": now_str
@@ -903,6 +912,8 @@ def execute_search_profile(profile_id: int, force: bool = False) -> Dict[str, An
         "total_tokens_used": total_tokens_used,
         "estimated_cost_eur": estimated_cost_eur,
         "is_oneprovider": is_oneprovider,
+        "active_portals": active_portals,
+        "immowelt_skipped": ("immowelt" not in active_portals),
         "qualified_deals": len(qualified_deals),
         "new_alerts": new_alerts_count,
         "last_run_at": now_str,

@@ -245,6 +245,40 @@ def check_portal_url_live(url: str, source_portal: str = "", city: str = "") -> 
                     "details": {}
                 }
 
+    # 2b. Specialized Live Verification for ZVG-Portal detail notices
+    if "zvg-portal.de" in url.lower() and "zvg_id=" in url.lower():
+        from app.scrapers.zvg import fetch_zvg_expose
+        zvg_res = fetch_zvg_expose(url)
+        if zvg_res.get("success"):
+            return {
+                "is_online": True,
+                "availability_status": "online",
+                "status_code": 200,
+                "status_message": "Offizielles Justizportal ZVG online",
+                "last_checked_at": now_iso,
+                "live_search_url": live_fallback,
+                "title": zvg_res.get("title", ""),
+                "price": zvg_res.get("price", 0.0),
+                "living_space": zvg_res.get("living_space", 0.0),
+                "rooms": zvg_res.get("rooms", 0.0),
+                "description": zvg_res.get("description", ""),
+                "details": zvg_res.get("details", {}),
+                "street_address": zvg_res.get("address"),
+                "postal_code": zvg_res.get("postal_code", ""),
+                "locality": zvg_res.get("city", ""),
+            }
+        st_zvg = zvg_res.get("status_code", 404)
+        return {
+            "is_online": False,
+            "availability_status": "offline" if st_zvg in (404, 410) else "unknown",
+            "status_code": st_zvg,
+            "status_message": zvg_res.get("error", "ZVG-Verfahren nicht mehr aktiv"),
+            "last_checked_at": now_iso,
+            "live_search_url": live_fallback,
+            "description": "",
+            "details": {},
+        }
+
     try:
         response = safe_requests_get(
             url,

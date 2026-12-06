@@ -894,6 +894,74 @@ def run_property_ai_audit(
                         "details": {},
                     }
 
+            elif "zvg-portal.de" in portal_url.lower() and "zvg_id=" in portal_url.lower():
+                from app.scrapers.zvg import fetch_zvg_expose
+                zvg_res = fetch_zvg_expose(portal_url)
+                if zvg_res.get("success"):
+                    fetched_desc = zvg_res.get("description", "")
+                    fetched_details = zvg_res.get("details") or {}
+                    if fetched_desc:
+                        description = fetched_desc
+                        prop["description"] = description
+                    upd_fields = [
+                        "description = ?", "is_online = 1", "availability_status = 'online'",
+                        "status_message = 'Offizielles Justizportal ZVG online'",
+                        "is_foreclosure = 1", "commission_percent = 0.0", "last_checked_at = ?"
+                    ]
+                    upd_vals = [description, now_str]
+                    if zvg_res.get("price", 0) > 0:
+                        upd_fields.append("purchase_price = ?")
+                        upd_vals.append(float(zvg_res["price"]))
+                        prop["purchase_price"] = float(zvg_res["price"])
+                    if zvg_res.get("living_space", 0) > 0 and (prop.get("living_space", 0) <= 0 or force_refresh):
+                        upd_fields.append("living_space = ?")
+                        upd_vals.append(float(zvg_res["living_space"]))
+                        prop["living_space"] = float(zvg_res["living_space"])
+                    if zvg_res.get("rooms", 0) > 0 and prop.get("rooms", 0) <= 0:
+                        upd_fields.append("rooms = ?")
+                        upd_vals.append(float(zvg_res["rooms"]))
+                        prop["rooms"] = float(zvg_res["rooms"])
+                    if zvg_res.get("year_built"):
+                        fetched_details["year_built"] = zvg_res["year_built"]
+                    if zvg_res.get("title") and (is_synthetic_or_truncated_title(prop.get("title")) or is_card_stub or force_refresh):
+                        upd_fields.append("title = ?")
+                        upd_vals.append(zvg_res["title"])
+                        prop["title"] = zvg_res["title"]
+                    upd_vals.append(property_id)
+                    cursor.execute(f"UPDATE properties SET {', '.join(upd_fields)} WHERE id = ?", tuple(upd_vals))
+                    conn.commit()
+                    prop["_expose_fetched_live"] = True
+                    prop["is_foreclosure"] = 1
+                    prop["commission_percent"] = 0.0
+                    fetch_res = {
+                        "is_online": True,
+                        "availability_status": "online",
+                        "status_message": "Offizielles Justizportal ZVG online",
+                        "last_checked_at": now_str,
+                        "description": description,
+                        "details": fetched_details,
+                    }
+                else:
+                    zvg_st = int(zvg_res.get("status_code") or 404)
+                    zvg_err = str(zvg_res.get("error") or "ZVG-Verfahren nicht aktiv")
+                    if zvg_st in (404, 410):
+                        prop["is_online"] = 0
+                        prop["availability_status"] = "offline"
+                        prop["status_message"] = zvg_err
+                        cursor.execute(
+                            "UPDATE properties SET is_online = 0, availability_status = 'offline', status_message = ?, last_checked_at = ? WHERE id = ?",
+                            (zvg_err, now_str, property_id),
+                        )
+                        conn.commit()
+                    fetch_res = {
+                        "is_online": zvg_st not in (404, 410),
+                        "availability_status": "offline" if zvg_st in (404, 410) else "unknown",
+                        "status_message": zvg_err,
+                        "last_checked_at": now_str,
+                        "description": "",
+                        "details": {},
+                    }
+
             if not fetch_res:
                 fetch_res = check_portal_url_live(portal_url, source_portal, city)
                 fetched_desc = fetch_res.get("description", "")
@@ -1688,9 +1756,14 @@ def trigger_live_scrape(payload: Dict[str, Any] = Body(...), request: Request = 
     raw_r = payload.get("radius_km")
     eff_radius_km = int(raw_r) if raw_r is not None and str(raw_r).strip() != "" else 25
 
+    req_portals = payload.get("portals")
+    if not req_portals and payload.get("foreclosure_only"):
+        req_portals = ["zvg-portal"]
+
     deals = scrape_multi_portal_deals(
         city=city,
         query=query,
+        portals=req_portals,
         max_results=limit,
         min_yield=min_yield,
         yield_basis=yield_basis,
@@ -1890,6 +1963,31 @@ def import_property_from_url(payload: Dict[str, Any] = Body(...), request: Reque
         if iw_res.get("energy_certificate"):
             details["energy_certificate"] = iw_res["energy_certificate"]
 
+    elif "zvg-portal.de" in url_lower:
+        source_portal = "ZVG-Portal"
+        from app.scrapers.zvg import fetch_zvg_expose
+        zvg_res = fetch_zvg_expose(raw_url)
+        if not zvg_res.get("success"):
+            err_msg = zvg_res.get("error") or "ZVG-Verfahren konnte nicht ausgelesen werden (aufgehoben oder ungültige ID)."
+            raise HTTPException(status_code=422, detail=f"Import fehlgeschlagen: {err_msg}")
+        title = zvg_res.get("title") or "ZVG Zwangsversteigerung"
+        description = zvg_res.get("description") or ""
+        if zvg_res.get("price", 0) > 0:
+            price = float(zvg_res["price"])
+        if zvg_res.get("living_space", 0) > 0:
+            sqm = float(zvg_res["living_space"])
+        if zvg_res.get("rooms", 0) > 0:
+            rooms = float(zvg_res["rooms"])
+        if (zvg_res.get("year_built") or 0) > 0:
+            year_built = int(zvg_res["year_built"])
+        if zvg_res.get("postal_code"):
+            postal_code = zvg_res["postal_code"]
+        if zvg_res.get("city"):
+            city = zvg_res["city"]
+        if zvg_res.get("address"):
+            address = zvg_res["address"]
+        details = zvg_res.get("details") or {}
+
     else:
         if "kleinanzeigen" in url_lower:
             source_portal = "Kleinanzeigen"
@@ -2027,10 +2125,13 @@ def import_property_from_url(payload: Dict[str, Any] = Body(...), request: Reque
     cf = calculate_cashflow(price=price, rent=expected_rent, city=city, state=state, postal_code=postal_code, living_space=sqm)
     monthly_cashflow = cf.get("monthly_cashflow", 0.0)
 
+    is_foreclosure_val = 1 if ("zvg-portal.de" in url_lower or "zwangsversteigerung" in combined_all.lower() or re.search(r"\bzvg\b", combined_all.lower())) else 0
     is_private = 1 if ("provisionsfrei" in combined_all.lower() or "privatverkauf" in combined_all.lower() or "von privat" in combined_all.lower() or "ohne provision" in combined_all.lower()) else 0
-    comm_pct = 0.0 if is_private else 3.57
+    comm_pct = 0.0 if (is_private or is_foreclosure_val) else 3.57
 
     tags = ["URL Import", source_portal, state]
+    if is_foreclosure_val:
+        tags.append("ZVG Schnäppchen")
     if gross_yield >= 5.5:
         tags.append("Top-Rendite")
 
@@ -2076,7 +2177,7 @@ def import_property_from_url(payload: Dict[str, Any] = Body(...), request: Reque
             benchmark.get("market_deviation_percent", 0.0),
             source_portal, raw_url, img_url,
             1, get_berlin_today_str(),
-            is_private, 0, 0, 0, "neu",
+            is_private, 0, is_foreclosure_val, 0, "neu",
             json.dumps(tags, ensure_ascii=False),
             clean_lat, clean_lng, None, 0.0,
             1, "online", "Live importiert & verifiziert",

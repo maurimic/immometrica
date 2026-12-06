@@ -142,7 +142,8 @@ class TestPaket2FunctionalGaps(unittest.TestCase):
 
         with patch("app.scraper.scrape_kleinanzeigen_deals", side_effect=_fake_ka), \
              patch("app.scraper.search_immoscout_deals", return_value=[]), \
-             patch("app.scraper.search_immowelt_deals", return_value=[]):
+             patch("app.scraper.search_immowelt_deals", return_value=[]), \
+             patch("app.scraper.search_zvg_deals", return_value=[]):
             res = scrape_multi_portal_deals(
                 city="Dortmund",
                 min_yield=6.5,

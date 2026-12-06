@@ -9,6 +9,7 @@ import os
 import json
 import copy
 import time
+import hashlib
 import threading
 import urllib.parse
 import requests
@@ -25,8 +26,10 @@ _STANDARD_BLOCKED_UNTIL: float = 0.0
 _GATEWAY_QUOTA_EXHAUSTED_UNTIL: float = 0.0
 _EXPOSE_CACHE: Dict[str, tuple] = {}
 _SEARCH_HTML_CACHE: Dict[str, tuple] = {}
+_QUOTA_CHECK_CACHE: Dict[str, tuple] = {}
 _EXPOSE_CACHE_TTL_SEC = 600.0
 _SEARCH_HTML_CACHE_TTL_SEC = 180.0
+_QUOTA_CHECK_CACHE_TTL_SEC = 300.0
 _BLOCK_COOLDOWN_SEC = 900.0
 _EXPOSE_CACHE_MAX = 200
 _SEARCH_CACHE_MAX = 60
@@ -42,6 +45,51 @@ def reset_immowelt_gateway_state() -> None:
         _GATEWAY_QUOTA_EXHAUSTED_UNTIL = 0.0
         _EXPOSE_CACHE.clear()
         _SEARCH_HTML_CACHE.clear()
+        _QUOTA_CHECK_CACHE.clear()
+
+
+def is_immowelt_gateway_available(check_quota: bool = True) -> bool:
+    """Return True only when an active proxy or enabled scraping API key (with remaining quota) is available."""
+    global _GATEWAY_QUOTA_EXHAUSTED_UNTIL
+    proxy_url = os.getenv("SCRAPER_PROXY_URL", "").strip()
+    if proxy_url:
+        return True
+
+    scraper_key = (os.getenv("SCRAPER_API_KEY") or os.getenv("SCRAPING_API_KEY") or "").strip()
+    gateway_enabled = os.getenv("SCRAPER_API_ENABLED", "1").strip().lower() not in ("0", "false", "no")
+    if not scraper_key or not gateway_enabled:
+        return False
+
+    now_m = time.monotonic()
+    with _GATEWAY_LOCK:
+        if now_m < _GATEWAY_QUOTA_EXHAUSTED_UNTIL:
+            return False
+
+    service = os.getenv("SCRAPING_SERVICE", "scraperapi").strip().lower()
+    if check_quota and service == "scraperapi" and os.getenv("TESTING") != "1":
+        key_hash = hashlib.sha256(scraper_key.encode("utf-8")).hexdigest()[:16]
+        cached_exhausted: Optional[bool] = None
+        with _GATEWAY_LOCK:
+            entry = _QUOTA_CHECK_CACHE.get(key_hash)
+            if entry and now_m < entry[0]:
+                cached_exhausted = entry[1]
+        if cached_exhausted is None:
+            try:
+                from app.portal_health import check_scraper_api_quota
+                quota_info = check_scraper_api_quota()
+                is_exhausted = bool(quota_info.get("checked") and quota_info.get("quota_exhausted"))
+                if quota_info.get("checked"):
+                    with _GATEWAY_LOCK:
+                        _QUOTA_CHECK_CACHE[key_hash] = (now_m + _QUOTA_CHECK_CACHE_TTL_SEC, is_exhausted)
+                        if is_exhausted:
+                            _GATEWAY_QUOTA_EXHAUSTED_UNTIL = now_m + _BLOCK_COOLDOWN_SEC
+                cached_exhausted = is_exhausted
+            except Exception:
+                cached_exhausted = False
+        if cached_exhausted:
+            return False
+
+    return True
 
 
 def _is_unmocked_fetch() -> bool:
@@ -433,12 +481,24 @@ def search_immowelt_deals(
                 card = None
                 curr = link
                 for _ in range(7):
-                    if curr.parent:
-                        curr = curr.parent
-                        if "€" in curr.get_text():
-                            card = curr
-                            break
+                    parent = curr.parent
+                    if not parent or getattr(parent, "name", None) in ("body", "html", "[document]"):
+                        break
+                    # Stop before climbing into a shared search grid containing multiple expose cards
+                    distinct_exposes = {
+                        a["href"].split("?")[0].rstrip("/").split("/")[-1].lower()
+                        for a in parent.find_all("a", href=re.compile(r"/expose/[a-f0-9\-]+", re.IGNORECASE))
+                        if a.get("href")
+                    }
+                    if len(distinct_exposes) > 1:
+                        break
+                    curr = parent
+                    if "€" in curr.get_text():
+                        card = curr
+                        break
                 if not card:
+                    if "€" not in curr.get_text() or any("preis auf anfrage" in s.lower() for s in curr.stripped_strings):
+                        continue
                     card = link.find_parent("div") or link
 
                 card_text = card.get_text(" | ", strip=True)

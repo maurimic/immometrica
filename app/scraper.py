@@ -20,10 +20,22 @@ from app.geo_resolver import resolve_location_and_tax
 
 from app.scrapers.kleinanzeigen import scrape_kleinanzeigen_deals
 from app.scrapers.immoscout import search_immoscout_deals, fetch_immoscout_expose
-from app.scrapers.immowelt import search_immowelt_deals, fetch_immowelt_expose
+from app.scrapers.immowelt import search_immowelt_deals, fetch_immowelt_expose, is_immowelt_gateway_available
+from app.scrapers.zvg import search_zvg_deals, fetch_zvg_expose
 from app.scrapers.deal_fusion import fuse_deals
 
 logger = logging.getLogger("immometrica.scraper")
+
+
+def get_active_search_portals(include_immowelt: Optional[bool] = None) -> List[str]:
+    """Return active portals for Search Agent and default meta-search, including ZVG-Portal and conditional Immowelt."""
+    portals = ["kleinanzeigen", "immoscout24", "zvg-portal"]
+    use_immowelt = include_immowelt if include_immowelt is not None else is_immowelt_gateway_available()
+    if use_immowelt:
+        portals.append("immowelt")
+    else:
+        logger.info("Immowelt-Suchlauf übersprungen: kein aktiver SCRAPER_API_KEY / Proxy oder Kontingent erschöpft.")
+    return portals
 
 
 def scrape_live_deals_kleinanzeigen(city: str, query: str = "", max_results: int = 15) -> List[Dict[str, Any]]:
@@ -82,7 +94,9 @@ def scrape_multi_portal_deals(
     out deals below min_yield (respecting yield_basis) or outside price boundaries.
     """
     from app.scrapers.deal_fusion import normalize_portal_url
-    target_portals = [p.lower() for p in (portals or ["kleinanzeigen", "immoscout24", "immowelt"])]
+    target_portals = [
+        p.lower() for p in (portals if portals is not None else get_active_search_portals())
+    ]
     all_raw_deals: List[Dict[str, Any]] = []
     exclude_set = {normalize_portal_url(u) for u in exclude_urls} if exclude_urls else set()
 
@@ -194,6 +208,16 @@ def scrape_multi_portal_deals(
                     radius_km=radius_km,
                     property_type=property_type
                 )
+            elif "zvg" in portal_name:
+                raw_list = search_zvg_deals(
+                    city=city,
+                    query=query,
+                    max_results=raw_fetch_count,
+                    exclude_urls=exclude_set,
+                    postal_code=postal_code,
+                    radius_km=radius_km,
+                    property_type=property_type
+                )
             else:
                 raw_list = []
             
@@ -203,9 +227,9 @@ def scrape_multi_portal_deals(
             logger.error(f"Error scraping portal {portal_name}: {e}")
         return []
 
-    # Run portal scrapers in parallel threads for lightning-fast response (< 2 seconds total)
+    # Run portal scrapers in parallel threads for lightning-fast response
     portal_deals_dict: Dict[str, List[Dict[str, Any]]] = {}
-    with ThreadPoolExecutor(max_workers=3) as executor:
+    with ThreadPoolExecutor(max_workers=4) as executor:
         futures = {executor.submit(_fetch_portal, p): p for p in target_portals}
         for future in futures:
             p_name = futures[future]

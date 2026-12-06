@@ -64,6 +64,10 @@ def extract_gallery_images(portal_url: str, source_portal: str = "", fallback_im
     """
     images = []
 
+    # ZVG-Portal notices do not expose photo galleries in HTML (official PDFs only)
+    if portal_url and ("zvg-portal.de" in portal_url.lower() or "zvg" in source_portal.lower()):
+        return []
+
     # If portal is Immowelt, extract from live expose JSON
     if portal_url and ("immowelt.de" in portal_url.lower() or "immowelt" in source_portal.lower()):
         try:
@@ -694,7 +698,9 @@ def call_gemini_vision(
         )
         classification_instruction = (
             "Alle Fotos wurden bereits in Phase 1 einzeln beschrieben. Du kannst `photo_classifications` als `[]` leer lassen "
-            "und dich komplett auf die Zustandsbewertung (`categories`, `visual_capex_items`, `investor_summary`) konzentrieren."
+            "und dich komplett auf die Zustandsbewertung (`categories`, `visual_capex_items`, `investor_summary`) konzentrieren. "
+            "Falls dir erst beim Raum-Quervergleich in Phase 3 auffällt, dass ein Foto (z. B. #12 gegenüber leerem Raum #10/#13) "
+            "digital bearbeitet / KI-Staging ist, trage dessen 1-basierte Fotonummer zwingend in `ai_staged_photo_indices` ein."
         )
 
     prompt = f"""Du bist ein DEKRA-zertifizierter Bausachverständiger und Immobilien-Due-Diligence-Auditor in Deutschland.
@@ -754,6 +760,7 @@ Antworte AUSSCHLIESSLICH mit gültigem JSON nach diesem Schema:
   "condition_rating": "SEHR_GEPFLEGT" / "GEPFLEGT" / "MODERNISIERUNGSBEDARF" / "RENOVIERUNGSBEDUERFTIG",
   "condition_label": "Prägnante 1-Zeilen Zustandsbewertung mit Ampel-Emoji",
   "photo_classifications": [],
+  "ai_staged_photo_indices": [],
   "categories": {{
     "bathroom": {{"score": 7.5, "status": "Solide", "findings": "...", "cost": 0.0}},
     "kitchen": {{"score": 8.0, "status": "Gepflegt", "findings": "...", "cost": 0.0}},
@@ -1286,6 +1293,86 @@ def _apply_photo_classifications(
             p["is_blueprint"] = True
 
 
+def _sync_phase3_ai_staged_photos(
+    analyzed_photos: List[Dict[str, Any]],
+    gemini_res: Dict[str, Any],
+    phase3_classifications: List[Dict[str, Any]],
+) -> None:
+    """
+    Propagates AI-staging detections discovered during Phase 3 cross-room comparison
+    (via ai_staged_photo_indices, phase3_classifications, notice, or category findings)
+    back onto analyzed_photos so UI badges and counts always stay consistent.
+    """
+    staged_indices: set = set()
+
+    # 1. Explicit ai_staged_photo_indices array from Phase 3 JSON
+    for raw_idx in (gemini_res.get("ai_staged_photo_indices") or []):
+        try:
+            idx_i = int(raw_idx)
+            if 1 <= idx_i <= len(analyzed_photos):
+                staged_indices.add(idx_i)
+        except (TypeError, ValueError):
+            pass
+
+    # 2. Any explicit is_ai_generated / staging classification in phase3_classifications
+    for pc in (phase3_classifications or []):
+        if not isinstance(pc, dict):
+            continue
+        try:
+            idx_i = int(pc.get("index", 0))
+            if 1 <= idx_i <= len(analyzed_photos) and is_ai_generated_photo(
+                pc.get("tag", ""),
+                pc.get("description", ""),
+                pc.get("findings", []),
+                explicit_flag=bool(pc.get("is_ai_generated", False)),
+            ):
+                staged_indices.add(idx_i)
+        except (TypeError, ValueError):
+            pass
+
+    # 3. Deterministic clause-level extraction from notice, investor_summary, and category findings
+    text_sources: List[str] = [
+        str(gemini_res.get("notice") or ""),
+        str(gemini_res.get("investor_summary") or ""),
+    ]
+    cats = gemini_res.get("categories") or {}
+    if isinstance(cats, dict):
+        for c_val in cats.values():
+            if isinstance(c_val, dict) and c_val.get("findings"):
+                text_sources.append(str(c_val["findings"]))
+
+    staging_attr_re = re.compile(
+        r"(?:ki[-\s]?staging|staging[-\s]?foto|virtual\s+staging|digital\s+(?:bearbeitet|möbliert|eingerichtet|eingefügt)"
+        r"|is_ai_generated\s*:\s*true|ist\s+staging|als\s+staging|nicht\s+real|ki[-\s]?visualisierung)",
+        re.IGNORECASE,
+    )
+    real_ref_prefix_re = re.compile(
+        r"(?:realen?\s+fotos?|echten?\s+fotos?|leeren?\s+raum|original[-\s]?fotos?|pläne)\s*$",
+        re.IGNORECASE,
+    )
+    photo_group_re = re.compile(r"(?:staging[-\s]?fotos?|fotos?)\s*#?(\d+(?:\s*(?:,|und|&|/)\s*#?\d+)*)", re.IGNORECASE)
+
+    for src in text_sources:
+        if not src:
+            continue
+        for sent in re.split(r"(?<=[.!?])\s+|\n+", src):
+            if not staging_attr_re.search(sent):
+                continue
+            for grp_m in photo_group_re.finditer(sent):
+                prefix = sent[max(0, grp_m.start() - 35):grp_m.start()]
+                if real_ref_prefix_re.search(prefix):
+                    continue
+                for num_str in re.findall(r"\d+", grp_m.group(1)):
+                    idx_i = int(num_str)
+                    if 1 <= idx_i <= len(analyzed_photos):
+                        staged_indices.add(idx_i)
+
+    for idx_i in staged_indices:
+        p_obj = analyzed_photos[idx_i - 1]
+        if not p_obj.get("is_blueprint"):
+            p_obj["is_ai_generated"] = True
+
+
 def _select_phase2_key_photos(
     analyzed_photos: List[Dict[str, Any]],
     downloaded_b64_map: Dict[int, Tuple[str, str]],
@@ -1648,6 +1735,8 @@ def analyze_property_images(
                 missing_from_p1 = [c for c in phase3_classifications if int(c.get("index", 0)) not in covered]
                 if missing_from_p1:
                     _apply_photo_classifications(analyzed_photos, missing_from_p1)
+
+            _sync_phase3_ai_staged_photos(analyzed_photos, gemini_res, phase3_classifications)
 
             ai_photo_indices = {p["index"] for p in analyzed_photos if p.get("is_ai_generated")}
             blueprints_count = sum(1 for p in analyzed_photos if p.get("is_blueprint", False))
