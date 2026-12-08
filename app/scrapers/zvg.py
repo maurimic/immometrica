@@ -291,6 +291,13 @@ def _parse_zvg_detail_html(html: str, canonical_url: str) -> Dict[str, Any]:
     text_all = soup.get_text(" ", strip=True)
     text_low = text_all.lower()
 
+    if text_low.strip() in ("error", "fehler") or "falsche parameter" in text_low:
+        return {
+            "success": False,
+            "status_code": 502,
+            "error": "ZVG-Portal meldet 'error' (Referer-Prüfung oder temporärer Serverfehler).",
+            "portal": "ZVG-Portal",
+        }
     if "wurde aufgehoben" in text_low or "termin aufgehoben" in text_low:
         return {
             "success": False,
@@ -332,7 +339,7 @@ def _parse_zvg_detail_html(html: str, canonical_url: str) -> Dict[str, Any]:
 
         for a in tr.find_all("a", href=True):
             if "showanhang" in a["href"].lower():
-                att_url = urllib.parse.urljoin(ZVG_BASE_URL, a["href"])
+                att_url = urllib.parse.urljoin(ZVG_BASE_URL, a["href"].strip())
                 att_name = val_txt or a.get_text(" ", strip=True) or "PDF-Dokument"
                 attachments.append({"label": first_txt.rstrip(":"), "name": att_name, "url": att_url})
 
@@ -847,3 +854,135 @@ def search_zvg_deals(
         })
 
     return results
+
+
+def validate_zvg_params(zvg_id: str, land_abk: str, file_id: Optional[str] = None) -> Tuple[str, str, Optional[str]]:
+    """Strictly validate ZVG query parameters to prevent SSRF or open-proxy abuse."""
+    z_clean = str(zvg_id or "").strip()
+    l_clean = str(land_abk or "").strip().lower()
+    if not re.fullmatch(r"\d{1,12}", z_clean):
+        raise ValueError("Ungültige zvg_id")
+    if not re.fullmatch(r"[a-z]{2,3}", l_clean):
+        raise ValueError("Ungültiges land_abk")
+    f_clean: Optional[str] = None
+    if file_id is not None:
+        f_clean = str(file_id).strip()
+        if not re.fullmatch(r"\d{1,12}", f_clean):
+            raise ValueError("Ungültige file_id")
+    return z_clean, l_clean, f_clean
+
+
+def fetch_zvg_detail_html(zvg_id: str, land_abk: str) -> str:
+    """Fetch official ZVG detail page HTML using the required zvg-portal.de Referer header."""
+    from app.network_security import safe_requests_get
+
+    z_clean, l_clean, _ = validate_zvg_params(zvg_id, land_abk)
+    target_url = f"https://www.zvg-portal.de/index.php?button=showZvg&zvg_id={z_clean}&land_abk={l_clean}"
+    headers = dict(ZVG_HEADERS)
+    headers["Referer"] = "https://www.zvg-portal.de/index.php?button=Suchen"
+    resp = safe_requests_get(target_url, headers=headers, timeout=12.0)
+    if resp.status_code != 200:
+        raise RuntimeError(f"ZVG-Portal meldet HTTP {resp.status_code}")
+    resp.encoding = resp.encoding or "utf-8"
+    html = resp.text or ""
+    if html.strip().lower() in ("error", "fehler") or len(html.strip()) < 80:
+        raise RuntimeError("ZVG-Portal meldet vorübergehend 'error' für diesen Eintrag.")
+    return html
+
+
+def build_zvg_viewer_html(raw_html: str, zvg_id: str, land_abk: str) -> str:
+    """Sanitize ZVG HTML and rewrite attachment links to ImmoMetrica's safe viewer endpoints."""
+    z_clean, l_clean, _ = validate_zvg_params(zvg_id, land_abk)
+    soup = BeautifulSoup(raw_html, "html.parser")
+
+    for tag in soup.find_all(["script", "iframe", "object", "embed"]):
+        tag.decompose()
+    for meta in soup.find_all("meta"):
+        if str(meta.get("http-equiv") or "").lower() == "refresh":
+            meta.decompose()
+
+    for el in soup.find_all(True):
+        for attr in list(el.attrs.keys()):
+            if str(attr).lower().startswith("on"):
+                del el.attrs[attr]
+
+    for a in soup.find_all("a", href=True):
+        href = str(a["href"] or "").strip()
+        low = href.lower()
+        if "showanhang" in low:
+            parsed = urllib.parse.urlsplit(urllib.parse.urljoin(ZVG_BASE_URL, href))
+            qs = dict(urllib.parse.parse_qsl(parsed.query))
+            fid = qs.get("file_id", "")
+            q_zvg = qs.get("zvg_id", z_clean)
+            q_land = qs.get("land_abk", l_clean)
+            try:
+                vz, vl, vf = validate_zvg_params(q_zvg, q_land, fid)
+                a["href"] = f"/api/properties/zvg-attachment?zvg_id={vz}&land_abk={vl}&file_id={vf}"
+                a["target"] = "_blank"
+                a["rel"] = "noopener noreferrer"
+                continue
+            except ValueError:
+                pass
+        if low.startswith("javascript:") or low.startswith("data:") or low.startswith("vbscript:"):
+            a["href"] = "#"
+        elif not low.startswith(("http://", "https://")):
+            a["href"] = urllib.parse.urljoin(ZVG_BASE_URL, href)
+            a["target"] = "_blank"
+            a["rel"] = "noopener noreferrer"
+        else:
+            a["target"] = "_blank"
+            a["rel"] = "noopener noreferrer"
+
+    for form in soup.find_all("form"):
+        form.decompose()
+
+    banner_html = (
+        '<div style="background:#0f172a;color:#f8fafc;padding:10px 16px;font-family:system-ui,-apple-system,sans-serif;'
+        'font-size:13px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;'
+        'border-bottom:2px solid #0284c7;margin-bottom:14px;">'
+        '<div><strong>ImmoMetrica ZVG-Viewer</strong> · Live geladen von <code>www.zvg-portal.de</code> '
+        '<span style="color:#94a3b8;">(mit Referer-Fix gegen die „error“-Sperre)</span></div>'
+        '<div style="display:flex;gap:10px;align-items:center;">'
+        '<a href="https://www.zvg-portal.de/index.php?button=Termine%20suchen" target="_blank" rel="noopener noreferrer" '
+        'style="color:#38bdf8;text-decoration:underline;font-weight:600;">ZVG-Suche öffnen</a>'
+        '</div></div>'
+    )
+    style_html = (
+        '<style>'
+        'body{font-family:system-ui,-apple-system,sans-serif;margin:0;padding:0 0 28px 0;background:#ffffff;color:#0f172a;}'
+        'table{max-width:1100px;margin:0 auto 12px auto;border-collapse:collapse;}'
+        'td,th{padding:6px 10px;vertical-align:top;border-bottom:1px solid #e2e8f0;font-size:14px;}'
+        'a{color:#0369a1;}'
+        '</style>'
+    )
+
+    if soup.head:
+        soup.head.append(BeautifulSoup(style_html, "html.parser"))
+    if soup.body:
+        soup.body.insert(0, BeautifulSoup(banner_html, "html.parser"))
+        return str(soup)
+    return f"<!DOCTYPE html><html lang='de'><head><meta charset='utf-8'>{style_html}</head><body>{banner_html}{soup}</body></html>"
+
+
+def fetch_zvg_attachment_bytes(zvg_id: str, land_abk: str, file_id: str) -> Tuple[bytes, str, str]:
+    """Fetch official ZVG attachment PDF/file with strict validation and required Referer."""
+    from app.network_security import safe_requests_get
+
+    z_clean, l_clean, f_clean = validate_zvg_params(zvg_id, land_abk, file_id)
+    target_url = f"https://www.zvg-portal.de/index.php?button=showAnhang&land_abk={l_clean}&file_id={f_clean}&zvg_id={z_clean}"
+    headers = dict(ZVG_HEADERS)
+    headers["Referer"] = f"https://www.zvg-portal.de/index.php?button=showZvg&zvg_id={z_clean}&land_abk={l_clean}"
+    resp = safe_requests_get(target_url, headers=headers, timeout=20.0)
+    if resp.status_code != 200:
+        raise RuntimeError(f"ZVG-Anhang meldet HTTP {resp.status_code}")
+
+    raw_bytes = resp.content or b""
+    if len(raw_bytes) < 64 and b"error" in raw_bytes.lower():
+        raise RuntimeError("ZVG-Portal meldet vorübergehend 'error' für diesen Anhang.")
+
+    content_type = (resp.headers.get("content-type") or "application/pdf").split(";")[0].strip() or "application/pdf"
+    cd = resp.headers.get("content-disposition") or ""
+    m_fn = re.search(r'filename="?([^";\r\n]+)"?', cd)
+    raw_fn = m_fn.group(1) if m_fn else f"zvg-{z_clean}-{f_clean}.pdf"
+    safe_fn = re.sub(r"[^a-zA-Z0-9._-]+", "_", raw_fn).strip("_") or f"zvg-{z_clean}-{f_clean}.pdf"
+    return raw_bytes, content_type, safe_fn

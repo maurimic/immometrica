@@ -153,6 +153,7 @@ def post_oneprovider_chat(
     messages: List[Dict[str, Any]],
     max_tokens: int = 8192,
     timeout: float = 75.0,
+    json_mode: bool = True,
 ):
     """Post to OneProvider chat completions, retrying without response_format if a model rejects HTTP 400."""
     import requests
@@ -163,7 +164,7 @@ def post_oneprovider_chat(
         "max_tokens": max_tokens,
     }
     lower_m = model.lower()
-    if model not in ("gpt-6-luna",) and "claude" not in lower_m and "gemini" not in lower_m:
+    if json_mode and model not in ("gpt-6-luna",) and "claude" not in lower_m and "gemini" not in lower_m:
         payload["response_format"] = {"type": "json_object"}
 
     headers = {
@@ -286,3 +287,65 @@ def clean_and_parse_llm_json(raw_text: str) -> Dict[str, Any]:
                         pass
 
     raise ValueError("Kein valides JSON in LLM-Antwort gefunden")
+
+
+_MODEL_PRICING_USD_PER_1M: Dict[str, tuple] = {
+    "deepseek-v4-flash-vision-exp": (0.30, 1.20),
+    "deepseek-v4.1-flash": (0.30, 1.20),
+    "deepseek-v4-flash": (0.30, 1.20),
+    "qwen3.8-flash": (0.20, 0.80),
+    "qwen3.8-max": (1.20, 4.80),
+    "claude-haiku-5-5": (0.10, 0.50),
+    "claude-sonnet-5-5": (2.00, 10.00),
+    "claude-sonnet-5": (2.00, 10.00),
+    "claude-opus-5-5": (4.00, 20.00),
+    "gpt-6-luna": (0.25, 1.00),
+    "gpt-6.1-terra": (2.00, 10.00),
+    "gemini-3.8-flash": (0.15, 0.60),
+    "gemini-4-hydrogen": (0.30, 1.20),
+    "gemini-flash-lite-latest": (0.10, 0.40),
+    "gemini-3.5-flash-lite": (0.10, 0.40),
+    "gemini-flash-latest": (0.15, 0.60),
+    "gpt-4o-mini": (0.15, 0.60),
+    "gpt-4o": (2.50, 10.00),
+}
+_USD_TO_EUR_RATE = 0.92
+
+
+def estimate_llm_cost(
+    model: str,
+    prompt_tokens: int,
+    completion_tokens: int,
+    usd_to_eur: float = _USD_TO_EUR_RATE,
+) -> Dict[str, Any]:
+    """Estimate request cost in USD, EUR, and Euro-Cent from model token usage."""
+    m_key = str(model or "").strip().lower()
+    in_rate, out_rate = _MODEL_PRICING_USD_PER_1M.get(m_key, (0.30, 1.20))
+    if m_key not in _MODEL_PRICING_USD_PER_1M:
+        for known_name, rates in _MODEL_PRICING_USD_PER_1M.items():
+            if known_name in m_key or m_key in known_name:
+                in_rate, out_rate = rates
+                break
+
+    p_tok = max(0, int(prompt_tokens or 0))
+    c_tok = max(0, int(completion_tokens or 0))
+    usd_cost = (p_tok * in_rate + c_tok * out_rate) / 1_000_000.0
+    eur_cost = usd_cost * float(usd_to_eur or _USD_TO_EUR_RATE)
+    cents = eur_cost * 100.0
+
+    if p_tok == 0 and c_tok == 0:
+        formatted_cents = "0,00 ct"
+    elif cents < 0.01:
+        formatted_cents = "< 0,01 ct"
+    else:
+        formatted_cents = f"~{cents:.2f}".replace(".", ",") + " ct"
+
+    return {
+        "usd": round(usd_cost, 6),
+        "eur": round(eur_cost, 6),
+        "cents": round(cents, 4),
+        "formatted_cents": formatted_cents,
+        "input_usd_per_1m": in_rate,
+        "output_usd_per_1m": out_rate,
+        "is_estimated": True,
+    }

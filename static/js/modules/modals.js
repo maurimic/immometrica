@@ -74,6 +74,11 @@ window.immoModalsModule = {
   // Deal Notes State
   newNoteText: '',
   isSavingNote: false,
+  aiFollowupQuestion: '',
+  aiFollowupMessages: [],
+  aiFollowupLoading: false,
+  aiFollowupError: '',
+  isCopyingDossier: false,
 
   async openApiKeyModal(pendingPropId = null) {
     this.pendingPropertyIdForAnalysis = pendingPropId;
@@ -746,5 +751,278 @@ E-Mail: ${this.offerData.buyerEmail}`;
     } finally {
       this.isSavingNote = false;
     }
+  },
+
+  async copyAiDossier(property, download = false) {
+    if (!property || !property.id || this.isCopyingDossier) return;
+    this.isCopyingDossier = true;
+    try {
+      const res = this.handleAuthResponse(await fetch(`/api/properties/${property.id}/ai-dossier`));
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.markdown) {
+        throw new Error(data.detail || `Dossier konnte nicht erstellt werden (${res.status})`);
+      }
+      if (download) {
+        const blob = new Blob([data.markdown], { type: 'text/markdown;charset=utf-8' });
+        const blobUrl = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = blobUrl;
+        link.download = data.filename || `immometrica-dossier-${property.id}.md`;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 1500);
+        this.showToast('KI-Objektdossier (.md) heruntergeladen!', 'success');
+      } else {
+        this.safeCopyText(
+          data.markdown,
+          'Komplettes KI-Dossier (inkl. Portal-Link & Exposé) kopiert – direkt in Gemini einfügbar!'
+        );
+      }
+    } catch (err) {
+      this.showToast('Export fehlgeschlagen: ' + err.message, 'error');
+    } finally {
+      this.isCopyingDossier = false;
+    }
+  },
+
+  clearAiFollowupHistory() {
+    this.aiFollowupMessages = [];
+    this.aiFollowupError = '';
+  },
+
+  async submitAiFollowup(presetQuestion = null) {
+    if (!this.selectedProperty || !this.selectedProperty.id || this.aiFollowupLoading) return;
+    const rawQ = presetQuestion !== null ? presetQuestion : this.aiFollowupQuestion;
+    const question = String(rawQ || '').trim();
+    if (!question) {
+      this.showToast('Bitte gib eine Rückfrage ein.', 'info');
+      return;
+    }
+
+    const history = (this.aiFollowupMessages || [])
+      .slice(-10)
+      .map(m => ({ role: m.role, content: m.content }));
+
+    this.aiFollowupMessages.push({
+      id: `${Date.now()}-u`,
+      role: 'user',
+      content: question
+    });
+    if (presetQuestion === null) {
+      this.aiFollowupQuestion = '';
+    }
+    this.aiFollowupLoading = true;
+    this.aiFollowupError = '';
+
+    try {
+      const headers = { 'Content-Type': 'application/json' };
+      if (this.geminiApiKey && this.geminiApiKey.trim() && !this.geminiApiKey.includes('...') && !this.geminiApiKey.includes('***')) {
+        headers['X-Gemini-API-Key'] = this.geminiApiKey.trim();
+      }
+      const res = this.handleAuthResponse(await fetch(`/api/properties/${this.selectedProperty.id}/ai-followup`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ question, history })
+      }));
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.detail || `KI-Rückfrage fehlgeschlagen (${res.status})`);
+      }
+      const tu = data.token_usage || {};
+      const ce = data.cost_estimate || {};
+      const costCents = ce.formatted_cents || '';
+      const costTooltip = costCents
+        ? `Geschätzte Kosten: ${costCents} (${tu.prompt_tokens || 0} Input + ${tu.candidates_tokens || 0} Output Tokens)`
+        : '';
+      this.aiFollowupMessages.push({
+        id: `${Date.now()}-a`,
+        role: 'assistant',
+        content: data.answer || '',
+        provider: data.ai_provider || '',
+        model: data.model || '',
+        tokens: tu.total_tokens || 0,
+        costCents,
+        costTooltip
+      });
+      if (this.isOneProvider) {
+        this.refreshOneProviderBalance();
+      }
+      this.$nextTick(() => {
+        if (window.lucide) window.lucide.createIcons();
+      });
+    } catch (err) {
+      this.aiFollowupError = err.message || 'Unbekannter Fehler bei der KI-Rückfrage.';
+      this.showToast('KI-Rückfrage fehlgeschlagen: ' + this.aiFollowupError, 'error');
+    } finally {
+      this.aiFollowupLoading = false;
+    }
+  },
+
+  formatFollowupMeta(msg) {
+    if (!msg || !msg.provider) return '';
+    const parts = [msg.provider];
+    if (msg.tokens) {
+      parts.push(`${Number(msg.tokens).toLocaleString('de-DE')} Tokens`);
+    }
+    if (msg.costCents) {
+      parts.push(msg.costCents);
+    }
+    return parts.join(' • ');
+  },
+
+  _formatInlineMarkdown(escapedLine) {
+    const codeSpans = [];
+    let s = String(escapedLine || '').replace(/`([^`]+)`/g, (_, code) => {
+      const idx = codeSpans.length;
+      codeSpans.push(`<code class="px-1 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] font-mono text-indigo-700 dark:text-indigo-300">${code}</code>`);
+      return `__INLINE_CODE_${idx}__`;
+    });
+
+    s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, label, rawHref) => {
+      const decodedHref = rawHref.replace(/&amp;/g, '&');
+      const resolvedHref = this.resolvePortalUrl ? this.resolvePortalUrl(decodedHref) : this.safeHttpUrl(decodedHref);
+      const safeHref = this.escapeHtml(resolvedHref);
+      return `<a href="${safeHref}" target="_blank" rel="noopener noreferrer" class="text-sky-600 dark:text-sky-400 underline hover:text-sky-700 dark:hover:text-sky-300 font-medium">${label}</a>`;
+    });
+
+    s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong class="font-semibold text-slate-900 dark:text-white">$1</strong>');
+    s = s.replace(/__([^_\n]+)__/g, '<strong class="font-semibold text-slate-900 dark:text-white">$1</strong>');
+    s = s.replace(/(^|[^\w*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>');
+
+    codeSpans.forEach((html, idx) => {
+      s = s.replace(`__INLINE_CODE_${idx}__`, html);
+    });
+    return s;
+  },
+
+  formatAiMarkdown(rawText) {
+    if (!rawText) return '';
+    const escaped = this.escapeHtml(String(rawText)).replace(/\r\n?/g, '\n');
+
+    const codeBlocks = [];
+    const withPlaceholders = escaped.replace(/```[^\n]*\n([\s\S]*?)```/g, (_, codeBody) => {
+      const idx = codeBlocks.length;
+      codeBlocks.push(`<pre class="my-2 p-2.5 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 overflow-x-auto text-[11px] font-mono leading-snug"><code>${codeBody.replace(/\n$/, '')}</code></pre>`);
+      return `\n__CODE_BLOCK_${idx}__\n`;
+    });
+
+    const lines = withPlaceholders.split('\n');
+    const out = [];
+    let listType = null;
+    let paragraphLines = [];
+
+    const flushParagraph = () => {
+      if (paragraphLines.length > 0) {
+        out.push(`<p class="leading-relaxed my-1">${paragraphLines.map(l => this._formatInlineMarkdown(l)).join('<br>')}</p>`);
+        paragraphLines = [];
+      }
+    };
+    const flushList = () => {
+      if (listType) {
+        out.push(listType === 'ul' ? '</ul>' : '</ol>');
+        listType = null;
+      }
+    };
+
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      const trimmed = line.trim();
+
+      if (!trimmed) {
+        flushParagraph();
+        flushList();
+        continue;
+      }
+
+      if (/^__CODE_BLOCK_\d+__$/.test(trimmed)) {
+        flushParagraph();
+        flushList();
+        out.push(trimmed);
+        continue;
+      }
+
+      // Markdown table block detection
+      if (trimmed.startsWith('|') && trimmed.endsWith('|') && i + 1 < lines.length && /^\|[\s:|-]+\|$/.test(lines[i + 1].trim())) {
+        flushParagraph();
+        flushList();
+        const parseCells = row => row.trim().slice(1, -1).split('|').map(c => this._formatInlineMarkdown(c.trim()));
+        const headers = parseCells(trimmed);
+        i += 1; // skip separator row
+        const bodyRows = [];
+        while (i + 1 < lines.length && lines[i + 1].trim().startsWith('|') && lines[i + 1].trim().endsWith('|')) {
+          i += 1;
+          bodyRows.push(parseCells(lines[i]));
+        }
+        const ths = headers.map(h => `<th class="px-2.5 py-1.5 text-left font-bold bg-slate-100 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100">${h}</th>`).join('');
+        const trs = bodyRows.map(cells => `<tr class="border-b border-slate-100 dark:border-slate-800 last:border-b-0">${cells.map(c => `<td class="px-2.5 py-1.5 text-slate-700 dark:text-slate-300 align-top">${c}</td>`).join('')}</tr>`).join('');
+        out.push(`<div class="overflow-x-auto my-2 rounded-lg border border-slate-200 dark:border-slate-700"><table class="w-full text-[11px] border-collapse"><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table></div>`);
+        continue;
+      }
+
+      if (/^([-*_])\1{2,}$/.test(trimmed)) {
+        flushParagraph();
+        flushList();
+        out.push('<hr class="my-2.5 border-slate-200 dark:border-slate-700">');
+        continue;
+      }
+
+      const hMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
+      if (hMatch) {
+        flushParagraph();
+        flushList();
+        const lvl = hMatch[1].length;
+        const inner = this._formatInlineMarkdown(hMatch[2]);
+        if (lvl <= 2) {
+          out.push(`<h4 class="text-[13px] font-bold text-slate-900 dark:text-white mt-3 mb-1 pb-1 border-b border-slate-100 dark:border-slate-800">${inner}</h4>`);
+        } else {
+          out.push(`<h5 class="text-xs font-bold text-slate-900 dark:text-white mt-2.5 mb-1">${inner}</h5>`);
+        }
+        continue;
+      }
+
+      if (trimmed.startsWith('&gt; ')) {
+        flushParagraph();
+        flushList();
+        out.push(`<blockquote class="border-l-2 border-indigo-400 dark:border-indigo-500 pl-3 py-0.5 my-1.5 text-slate-600 dark:text-slate-300 italic">${this._formatInlineMarkdown(trimmed.slice(5))}</blockquote>`);
+        continue;
+      }
+
+      const ulMatch = trimmed.match(/^[-*•]\s+(.+)$/);
+      if (ulMatch) {
+        flushParagraph();
+        if (listType !== 'ul') {
+          flushList();
+          out.push('<ul class="list-disc pl-5 space-y-1 my-1.5">');
+          listType = 'ul';
+        }
+        out.push(`<li class="leading-relaxed">${this._formatInlineMarkdown(ulMatch[1])}</li>`);
+        continue;
+      }
+
+      const olMatch = trimmed.match(/^\d+[.)]\s+(.+)$/);
+      if (olMatch) {
+        flushParagraph();
+        if (listType !== 'ol') {
+          flushList();
+          out.push('<ol class="list-decimal pl-5 space-y-1 my-1.5">');
+          listType = 'ol';
+        }
+        out.push(`<li class="leading-relaxed">${this._formatInlineMarkdown(olMatch[1])}</li>`);
+        continue;
+      }
+
+      flushList();
+      paragraphLines.push(trimmed);
+    }
+
+    flushParagraph();
+    flushList();
+
+    let resultHtml = out.join('');
+    codeBlocks.forEach((html, idx) => {
+      resultHtml = resultHtml.replace(`__CODE_BLOCK_${idx}__`, html);
+    });
+    return resultHtml;
   }
 };

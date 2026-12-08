@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Query, HTTPException, Body, Request, BackgroundTasks
+from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel
 from typing import Optional, List, Dict, Any
 import json
@@ -14,7 +15,13 @@ logger = logging.getLogger("immometrica.properties")
 from app.calculator import calculate_cashflow
 from app.valuation import evaluate_property_valuation, get_city_benchmark
 from app.availability import check_portal_url_live
-from app.ai_analyst import generate_ai_due_diligence_report, reconcile_capex_with_images, build_missing_documents_request
+from app.ai_analyst import (
+    generate_ai_due_diligence_report,
+    reconcile_capex_with_images,
+    build_missing_documents_request,
+    build_property_ai_dossier,
+    answer_property_followup_question,
+)
 from app.image_analyst import analyze_property_images, refine_photo_tag, sanitize_image_report_tags
 from app.geo_resolver import resolve_city_coordinates, ensure_distinct_coord, _match_city_coord
 from app.location_analyst import check_address_is_exact, analyze_property_location_and_pois, clean_real_estate_address
@@ -328,8 +335,106 @@ def get_property_by_url(url: str = Query(...)):
         raise HTTPException(status_code=404, detail="Property not found for URL")
     return get_property(row[0])
 
-@router.get("/{property_id}")
-def get_property(property_id: int):
+
+@router.get("/zvg-view")
+def view_zvg_notice(
+    zvg_id: str = Query(...),
+    land_abk: str = Query(...),
+):
+    """Render official ZVG notice server-side with required Referer and rewritten PDF links."""
+    from app.scrapers.zvg import build_zvg_viewer_html, fetch_zvg_detail_html, validate_zvg_params
+
+    try:
+        z_clean, l_clean, _ = validate_zvg_params(zvg_id, land_abk)
+        raw_html = fetch_zvg_detail_html(z_clean, l_clean)
+        safe_html = build_zvg_viewer_html(raw_html, z_clean, l_clean)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
+    return HTMLResponse(
+        content=safe_html,
+        headers={
+            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data: https://www.zvg-portal.de; base-uri 'none';",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.get("/zvg-attachment")
+def download_zvg_attachment(
+    zvg_id: str = Query(...),
+    land_abk: str = Query(...),
+    file_id: str = Query(...),
+):
+    """Proxy official ZVG attachment PDFs with required Referer header."""
+    from app.scrapers.zvg import fetch_zvg_attachment_bytes
+
+    try:
+        content, media_type, filename = fetch_zvg_attachment_bytes(zvg_id, land_abk, file_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={
+            "Content-Disposition": f'inline; filename="{filename}"',
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+def resolve_active_audit_api_key(
+    payload: Optional[Dict[str, Any]] = None,
+    request: Optional[Request] = None,
+) -> Optional[str]:
+    """
+    Resolve the currently active API key identically to KI-Audit:
+    payload override -> X-Gemini-API-Key header -> active_ai_provider setting -> DB keys -> env.
+    """
+    api_key = None
+    if payload and isinstance(payload, dict):
+        api_key = payload.get("api_key")
+    if not api_key and request:
+        api_key = request.headers.get("X-Gemini-API-Key")
+    if api_key and ("..." in api_key or "***" in api_key or len(api_key.strip()) < 15):
+        api_key = None
+    if not api_key:
+        active_prov = get_system_setting("active_ai_provider")
+        if active_prov == "oneprovider":
+            api_key = get_system_setting("oneprovider_api_key") or get_system_setting("gemini_api_key")
+        elif active_prov == "gemini":
+            api_key = get_system_setting("google_gemini_api_key") or get_system_setting("gemini_api_key")
+        else:
+            api_key = (
+                get_system_setting("oneprovider_api_key")
+                or get_system_setting("google_gemini_api_key")
+                or get_system_setting("gemini_api_key")
+            )
+    if not api_key:
+        api_key = os.getenv("ONEPROVIDER_API_KEY") or os.getenv("GEMINI_API_KEY")
+    return api_key.strip() if isinstance(api_key, str) and api_key.strip() else None
+
+
+def _build_property_deeplink(request: Optional[Request], property_id: int) -> str:
+    """Build canonical ImmoMetrica deal deeplink respecting reverse-proxy headers when present."""
+    if not request:
+        return f"/?deal={property_id}&view=audit"
+    fwd_proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip()
+    fwd_host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").split(",")[0].strip()
+    if fwd_host:
+        scheme = fwd_proto or request.url.scheme or "http"
+        return f"{scheme}://{fwd_host}/?deal={property_id}&view=audit"
+    base = str(request.base_url).rstrip("/")
+    return f"{base}/?deal={property_id}&view=audit"
+
+
+def _load_property_with_context(property_id: int) -> Dict[str, Any]:
+    """Load property record with parsed JSON fields and personal deal notes."""
     conn = get_connection()
     try:
         cursor = conn.cursor()
@@ -366,15 +471,90 @@ def get_property(property_id: int):
                 prop["gallery_images"] = []
 
         cursor.execute("SELECT * FROM deal_notes WHERE property_id = ? ORDER BY created_at DESC", (property_id,))
-        notes = [dict(n) for n in cursor.fetchall()]
-        prop["notes"] = notes
+        prop["notes"] = [dict(n) for n in cursor.fetchall()]
+        return prop
     finally:
         conn.close()
 
+
+@router.get("/{property_id}")
+def get_property(property_id: int):
+    prop = _load_property_with_context(property_id)
     benchmark = get_city_benchmark(prop["city"], postal_code=prop.get("postal_code"), state=prop.get("state"))
     prop["city_benchmark"] = benchmark
 
     return prop
+
+
+@router.get("/{property_id}/ai-dossier")
+def get_property_ai_dossier(
+    property_id: int,
+    format: str = Query("json"),
+    download: bool = Query(False),
+    request: Request = None,
+):
+    prop = _load_property_with_context(property_id)
+    deeplink = _build_property_deeplink(request, property_id)
+    markdown = build_property_ai_dossier(prop, property_url=deeplink)
+    slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", str(prop.get("city") or prop.get("title") or "objekt")).strip("-")[:40].lower() or "objekt"
+    filename = f"immometrica-dossier-{property_id}-{slug}.md"
+
+    if download or str(format).lower() in ("md", "markdown", "text"):
+        headers = {}
+        if download:
+            headers["Content-Disposition"] = f'attachment; filename="{filename}"'
+        return Response(content=markdown, media_type="text/markdown; charset=utf-8", headers=headers)
+
+    return {
+        "property_id": property_id,
+        "title": prop.get("title") or "Immobilie",
+        "portal_url": prop.get("portal_url") or "",
+        "property_url": deeplink,
+        "filename": filename,
+        "markdown": markdown,
+    }
+
+
+@router.post("/{property_id}/ai-followup")
+def ask_property_ai_followup(
+    property_id: int,
+    payload: Dict[str, Any] = Body(...),
+    request: Request = None,
+):
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Ungültige Anfrage")
+    question = str(payload.get("question") or "").strip()
+    if not question:
+        raise HTTPException(status_code=400, detail="Bitte gib eine Rückfrage ein.")
+
+    prop = _load_property_with_context(property_id)
+    api_key = resolve_active_audit_api_key(payload, request)
+    if not api_key:
+        raise HTTPException(
+            status_code=400,
+            detail="Kein aktiver API-Key für das KI-Audit gefunden. Bitte unter 'API Key' hinterlegen.",
+        )
+
+    history = payload.get("history") if isinstance(payload.get("history"), list) else []
+    deeplink = _build_property_deeplink(request, property_id)
+    try:
+        result = answer_property_followup_question(
+            prop,
+            question=question,
+            history=history,
+            api_key=api_key,
+            property_url=deeplink,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
+    return {
+        "success": True,
+        "property_id": property_id,
+        **result,
+    }
 
 @router.post("/{property_id}/check-availability")
 def check_property_availability(property_id: int):
@@ -579,26 +759,10 @@ def run_property_ai_audit(
     description = prop.get("description") or ""
     fetched_details: Dict[str, Any] = {}
 
-    # Resolve optional API key (body -> header -> system setting -> env)
-    api_key = None
-    if payload and isinstance(payload, dict):
-        api_key = payload.get("api_key")
-        if "skip_images" in payload:
-            skip_images = bool(payload.get("skip_images"))
-    if not api_key and request:
-        api_key = request.headers.get("X-Gemini-API-Key")
-    if api_key and ("..." in api_key or "***" in api_key or len(api_key.strip()) < 15):
-        api_key = None
-    if not api_key:
-        active_prov = get_system_setting("active_ai_provider")
-        if active_prov == "oneprovider":
-            api_key = get_system_setting("oneprovider_api_key") or get_system_setting("gemini_api_key")
-        elif active_prov == "gemini":
-            api_key = get_system_setting("google_gemini_api_key") or get_system_setting("gemini_api_key")
-        else:
-            api_key = get_system_setting("oneprovider_api_key") or get_system_setting("google_gemini_api_key") or get_system_setting("gemini_api_key")
-    if not api_key:
-        api_key = os.getenv("ONEPROVIDER_API_KEY") or os.getenv("GEMINI_API_KEY")
+    # Resolve optional API key using shared active audit key resolver
+    if payload and isinstance(payload, dict) and "skip_images" in payload:
+        skip_images = bool(payload.get("skip_images"))
+    api_key = resolve_active_audit_api_key(payload, request)
 
     existing_img_json = prop.get("image_analysis")
     img_report = None

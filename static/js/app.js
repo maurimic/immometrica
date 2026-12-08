@@ -256,6 +256,27 @@ document.addEventListener('alpine:init', () => {
       return '#';
     },
 
+    resolvePortalUrl(url) {
+      const safe = this.safeHttpUrl(url);
+      if (safe === '#') return '#';
+      try {
+        const parsed = new URL(safe, window.location.origin);
+        if (parsed.hostname.toLowerCase().includes('zvg-portal.de')) {
+          const zvgId = (parsed.searchParams.get('zvg_id') || '').trim();
+          const landAbk = (parsed.searchParams.get('land_abk') || '').trim().toLowerCase();
+          const fileId = (parsed.searchParams.get('file_id') || '').trim();
+          const button = (parsed.searchParams.get('button') || '').trim().toLowerCase();
+          if (/^\d{1,12}$/.test(zvgId) && /^[a-z]{2,3}$/.test(landAbk)) {
+            if (button === 'showanhang' && /^\d{1,12}$/.test(fileId)) {
+              return `/api/properties/zvg-attachment?zvg_id=${encodeURIComponent(zvgId)}&land_abk=${encodeURIComponent(landAbk)}&file_id=${encodeURIComponent(fileId)}`;
+            }
+            return `/api/properties/zvg-view?zvg_id=${encodeURIComponent(zvgId)}&land_abk=${encodeURIComponent(landAbk)}`;
+          }
+        }
+      } catch (e) {}
+      return safe;
+    },
+
     safeCopyText(text, successMsg = 'In die Zwischenablage kopiert!') {
       if (!text) return false;
       if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -724,6 +745,10 @@ document.addEventListener('alpine:init', () => {
           });
         }
         this.showFullDesc = false;
+        this.aiFollowupQuestion = '';
+        this.aiFollowupMessages = [];
+        this.aiFollowupError = '';
+        this.aiFollowupLoading = false;
         this.detailModalOpen = true;
         this.modalActiveSection = view || 'audit';
         this.currentModalView = view || 'audit';

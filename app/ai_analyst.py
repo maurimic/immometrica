@@ -3711,3 +3711,502 @@ def build_missing_documents_request(
         "email_text": email_body,
         "missing_documents": docs
     }
+
+
+def _safe_parse_json_blob(value: Any, default: Any) -> Any:
+    """Safely parse JSON string payloads while preserving already-decoded containers."""
+    if value is None:
+        return default
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped:
+            return default
+        try:
+            return json.loads(stripped)
+        except Exception:
+            return default
+    return value
+
+
+def _build_dossier_facts_lines(prop: Dict[str, Any], insights: Dict[str, Any]) -> List[str]:
+    """Build Section 1 (core property facts) for the Markdown AI dossier."""
+    address_parts = [
+        str(prop.get("address") or "").strip(),
+        f"{str(prop.get('postal_code') or '').strip()} {str(insights.get('corrected_city') or prop.get('city') or '').strip()}".strip(),
+        str(prop.get("state") or "").strip(),
+    ]
+    address_label = ", ".join(p for p in address_parts if p) or "Keine Adresse hinterlegt"
+    prop_type = str(insights.get("corrected_property_type") or prop.get("property_type") or "Immobilie")
+    b_type = str(prop.get("building_type") or "").strip()
+    if b_type and b_type.lower() not in prop_type.lower():
+        prop_type = f"{prop_type} ({b_type})"
+
+    lines = [
+        "## 1. Eckdaten & Standort",
+        f"- **Objekttyp:** {prop_type}",
+        f"- **Adresse / Standort:** {address_label}",
+        f"- **Wohnfläche:** {fmt_de(prop.get('living_space') or 0, 1)} m²",
+        f"- **Zimmer:** {fmt_de(prop.get('rooms') or 0, 1)}",
+    ]
+    if float(prop.get("land_area") or 0) > 0:
+        lines.append(f"- **Grundstücksfläche:** {fmt_de(prop.get('land_area'), 1)} m²")
+    if prop.get("year_built"):
+        lines.append(f"- **Baujahr:** {prop.get('year_built')}")
+    if prop.get("condition"):
+        lines.append(f"- **Zustand laut Portal:** {prop.get('condition')}")
+
+    ec = insights.get("energy_certificate") if isinstance(insights.get("energy_certificate"), dict) else {}
+    if ec and (ec.get("efficiency_class") or ec.get("consumption_kwh") is not None):
+        ec_parts = []
+        if ec.get("efficiency_class"):
+            ec_parts.append(f"Klasse {ec['efficiency_class']}")
+        if ec.get("consumption_kwh") is not None:
+            ec_parts.append(f"{fmt_de(ec['consumption_kwh'], 1)} kWh/(m²·a)")
+        if ec.get("primary_energy_carrier"):
+            ec_parts.append(str(ec["primary_energy_carrier"]))
+        lines.append(f"- **Energieausweis:** {', '.join(ec_parts)}")
+
+    rent_status = "Vermietet" if prop.get("is_rented") else "Unvermietet / Bezugsfrei"
+    flags = [rent_status]
+    if prop.get("is_foreclosure"):
+        flags.append("Zwangsversteigerung")
+    if prop.get("is_private"):
+        flags.append("Privatverkauf")
+    lines.append(f"- **Status-Merkmale:** {', '.join(flags)}")
+    return lines
+
+
+def _build_dossier_financial_lines(prop: Dict[str, Any], ai: Dict[str, Any]) -> List[str]:
+    """Build Section 2 (price, rent, yield, cashflow and valuation metrics)."""
+    metrics = ai.get("metrics") if isinstance(ai.get("metrics"), dict) else {}
+    price = float(prop.get("purchase_price") or metrics.get("purchase_price") or 0.0)
+    sqm = float(prop.get("living_space") or 0.0)
+    ppsqm = (price / sqm) if sqm > 0 and price > 0 else float(metrics.get("price_per_sqm") or 0.0)
+    mv = float(prop.get("market_value") or metrics.get("market_value") or 0.0)
+    mv_sqm = float(prop.get("market_value_per_sqm") or metrics.get("market_value_per_sqm") or 0.0)
+    cur_rent = float(metrics.get("current_monthly_rent") if metrics.get("current_monthly_rent") is not None else (prop.get("current_rent") or 0.0))
+    exp_rent = float(metrics.get("expected_monthly_rent") if metrics.get("expected_monthly_rent") is not None else (prop.get("expected_rent") or 0.0))
+    gross_yield = float(metrics.get("gross_yield") if metrics.get("gross_yield") is not None else (prop.get("gross_yield") or 0.0))
+    cf = metrics.get("monthly_cashflow") if metrics.get("monthly_cashflow") is not None else prop.get("monthly_cashflow")
+    comm = float(prop.get("commission_percent") if prop.get("commission_percent") is not None else 3.57)
+
+    lines = [
+        "## 2. Kaufpreis, Miete & Finanzkennzahlen",
+        f"- **Kaufpreis:** {fmt_de(price)} € ({fmt_de(ppsqm)} €/m²)",
+        f"- **Käuferprovision:** {fmt_de(comm, 2)} %",
+    ]
+    if mv > 0 or mv_sqm > 0:
+        dev = float(prop.get("market_deviation_percent") or 0.0)
+        lines.append(f"- **Marktwert-Benchmark:** {fmt_de(mv)} € ({fmt_de(mv_sqm)} €/m², Abweichung: {fmt_signed_de(dev, 1)} %)")
+    lines.append(f"- **Ist-Kaltmiete:** {fmt_de(cur_rent)} € / Monat")
+    lines.append(f"- **Soll-Kaltmiete (Prognose):** {fmt_de(exp_rent)} € / Monat")
+    lines.append(f"- **Bruttomietrendite:** {fmt_de(gross_yield, 2)} %")
+    if cf is not None:
+        lines.append(f"- **Monatlicher Cashflow (kalkulatorisch):** {fmt_signed_de(cf)} € / Monat")
+    if metrics.get("all_in_investment"):
+        lines.append(
+            f"- **All-In-Investment (inkl. Nebenkosten & CaPEx):** {fmt_de(metrics['all_in_investment'])} € "
+            f"(All-In Rendite: {fmt_de(metrics.get('all_in_gross_yield') or 0.0, 2)} %)"
+        )
+    if ai.get("negotiation_target_price"):
+        disc = float(ai.get("recommended_discount") or 0.0)
+        lines.append(
+            f"- **KI-Verhandlungsziel:** {fmt_de(ai['negotiation_target_price'])} € "
+            f"(empfohlener Nachlass: {fmt_de(disc)} €)"
+        )
+    miet_ana = ai.get("mietspiegel_analysis") if isinstance(ai.get("mietspiegel_analysis"), dict) else {}
+    if miet_ana.get("summary"):
+        lines.append(f"- **Mietspiegel-Einordnung:** {miet_ana['summary']}")
+    return lines
+
+
+def _build_dossier_audit_lines(ai: Dict[str, Any]) -> List[str]:
+    """Build Section 3 (AI due diligence verdict, CaPEx, risks, location, missing docs)."""
+    if not isinstance(ai, dict) or not ai:
+        return [
+            "## 3. KI-Due-Diligence Audit",
+            "*Für dieses Objekt wurde noch kein KI-Audit durchgeführt.*",
+        ]
+
+    lines = [
+        "## 3. KI-Due-Diligence Audit",
+        f"- **Gesamtbewertung:** {ai.get('score', '-')}/10 ({ai.get('status_label') or ai.get('status') or 'N/A'})",
+    ]
+    if ai.get("ai_provider"):
+        lines.append(f"- **Analyse-Engine:** {ai['ai_provider']}")
+    if ai.get("timestamp"):
+        lines.append(f"- **Analyse-Zeitstempel:** {ai['timestamp']}")
+    if ai.get("executive_summary"):
+        lines.extend(["", "### Zusammenfassung (Executive Summary)", str(ai["executive_summary"]).strip()])
+
+    capex = ai.get("capex") if isinstance(ai.get("capex"), dict) else {}
+    capex_items = capex.get("items") or []
+    lines.extend(["", f"### CaPEx & Sanierungsbedarf (Gesamt: {fmt_de(capex.get('total_capex') or 0.0)} €)"])
+    if capex_items:
+        for item in capex_items:
+            if not isinstance(item, dict):
+                continue
+            title = item.get("title") or "Maßnahme"
+            amount = fmt_de(item.get("amount") or 0.0)
+            urgency = item.get("urgency") or "MITTEL"
+            detail = item.get("evidence_source") or item.get("description") or ""
+            suffix = f" – {detail}" if detail else ""
+            lines.append(f"- **{title}:** {amount} € (Dringlichkeit: {urgency}){suffix}")
+    else:
+        lines.append("- Keine expliziten CaPEx-Positionen ausgewiesen.")
+
+    risks = ai.get("risks") or []
+    lines.extend(["", "### Risiken & Prüfpunkte"])
+    if risks:
+        for r in risks:
+            if not isinstance(r, dict):
+                continue
+            sev = str(r.get("severity") or "MEDIUM").upper()
+            r_title = r.get("title") or r.get("badge") or "Hinweis"
+            desc = str(r.get("description") or "").strip()
+            action = str(r.get("action") or "").strip()
+            line = f"- **[{sev}] {r_title}**"
+            if desc:
+                line += f": {desc}"
+            if action:
+                line += f" *(Empfehlung: {action})*"
+            lines.append(line)
+    else:
+        lines.append("- Keine besonderen Risiken protokolliert.")
+
+    loc = ai.get("location_analysis") if isinstance(ai.get("location_analysis"), dict) else {}
+    if loc:
+        loc_parts = []
+        if loc.get("location_score") is not None:
+            loc_parts.append(f"Lage-Score {loc['location_score']}/10")
+        if loc.get("summary"):
+            loc_parts.append(str(loc["summary"]).strip())
+        if loc_parts:
+            lines.extend(["", "### Standort- & Mikrolage-Check", " – ".join(loc_parts)])
+
+    missing_docs = ai.get("missing_documents") or ai.get("doc_checklist") or []
+    if missing_docs:
+        lines.extend(["", "### Fehlende Objektunterlagen"])
+        for d in missing_docs:
+            if not isinstance(d, dict):
+                continue
+            reason = f" ({d['reason']})" if d.get("reason") else ""
+            lines.append(f"- {d.get('label') or d.get('id')}{reason}")
+
+    return lines
+
+
+def _build_dossier_vision_lines(img_analysis: Dict[str, Any]) -> List[str]:
+    """Build Section 4 (Computer Vision inspection summary, categories and photo findings)."""
+    if not isinstance(img_analysis, dict) or not img_analysis:
+        return []
+
+    lines = ["## 4. KI-Bildanalyse & Fotobefunde"]
+    if img_analysis.get("overall_visual_score") is not None:
+        lines.append(
+            f"- **Visueller Score:** {fmt_de(img_analysis['overall_visual_score'], 1)}/10 "
+            f"({img_analysis.get('condition_label') or img_analysis.get('condition_rating') or 'Auswertung'})"
+        )
+    lines.append(
+        f"- **Ausgewertete Fotos:** {img_analysis.get('photos_analyzed_count', len(img_analysis.get('analyzed_photos') or []))} "
+        f"(KI-Staging erkannt: {img_analysis.get('ai_generated_photos_count', 0)}, Grundrisse: {img_analysis.get('blueprints_count', 0)})"
+    )
+    if img_analysis.get("notice"):
+        lines.append(f"- **Hinweis:** {img_analysis['notice']}")
+    if img_analysis.get("investor_summary"):
+        lines.extend(["", str(img_analysis["investor_summary"]).strip()])
+
+    cats = img_analysis.get("categories") if isinstance(img_analysis.get("categories"), dict) else {}
+    cat_labels = {
+        "bathroom": "Bad",
+        "kitchen": "Küche",
+        "flooring": "Böden",
+        "windows": "Fenster",
+        "heating_electrics": "Heizung / Elektrik",
+        "walls_substance": "Wände / Bausubstanz",
+    }
+    if cats:
+        lines.extend(["", "### Kategorien-Bewertung"])
+        for key, label in cat_labels.items():
+            c = cats.get(key)
+            if not isinstance(c, dict):
+                continue
+            c_score = f"{fmt_de(c['score'], 1)}/10" if c.get("score") is not None else "-/10"
+            c_status = c.get("status") or ""
+            findings_txt = c.get("findings") or ""
+            if isinstance(findings_txt, list):
+                findings_txt = "; ".join(str(x) for x in findings_txt if x)
+            detail = f" – {findings_txt}" if findings_txt else ""
+            lines.append(f"- **{label}:** {c_score} ({c_status}){detail}")
+
+    photos = img_analysis.get("analyzed_photos") or []
+    if photos:
+        lines.extend(["", "### Einzelfoto-Befunde"])
+        for p in photos:
+            if not isinstance(p, dict):
+                continue
+            idx = p.get("index") or "?"
+            tag = str(p.get("tag") or "Foto").strip()
+            badges = []
+            if p.get("is_ai_generated"):
+                badges.append("🤖 KI-Staging")
+            if p.get("is_blueprint"):
+                badges.append("📐 Grundriss/Plan")
+            q_score = p.get("quality_score")
+            q_label = f"{fmt_de(q_score, 1)}/10" if q_score is not None else "-/10"
+            badge_str = f" [{', '.join(badges)}]" if badges else ""
+            desc = str(p.get("description") or "").strip()
+            findings = p.get("findings")
+            if isinstance(findings, list):
+                findings = "; ".join(str(x) for x in findings if x)
+            else:
+                findings = str(findings or "").strip()
+            extra = " | ".join(part for part in (desc, findings) if part)
+            lines.append(f"- **Foto #{idx} ({tag}){badge_str} – Zustand {q_label}:** {extra or 'Keine Zusatzangaben'}")
+
+    return lines
+
+
+def build_property_ai_dossier(prop: Dict[str, Any], property_url: str = "") -> str:
+    """
+    Erstellt ein strukturiertes Markdown-Dossier mit allen Eckdaten, Original-Portal-Link,
+    Exposé-Text, KI-Audit, Fotobefunden und Notizen als Single Source of Truth für Export & Q&A.
+    """
+    ai = _safe_parse_json_blob(prop.get("ai_analysis"), {})
+    if not isinstance(ai, dict):
+        ai = {}
+    img_analysis = _safe_parse_json_blob(prop.get("image_analysis"), None)
+    if not isinstance(img_analysis, dict):
+        img_analysis = _safe_parse_json_blob(ai.get("image_analysis"), {})
+    if not isinstance(img_analysis, dict):
+        img_analysis = {}
+    insights = ai.get("insights") if isinstance(ai.get("insights"), dict) else {}
+    notes = _safe_parse_json_blob(prop.get("notes"), [])
+    if not isinstance(notes, list):
+        notes = []
+
+    title = str(prop.get("title") or "Immobilienangebot").strip()
+    prop_id = prop.get("id") or "-"
+    portal = str(prop.get("source_portal") or "Unbekannt").strip()
+    portal_url = str(prop.get("portal_url") or "").strip()
+    avail = str(prop.get("availability_status") or ("online" if prop.get("is_online", 1) else "offline")).strip()
+
+    lines: List[str] = [
+        f"# ImmoMetrica KI-Objektdossier: {title}",
+        "",
+        f"- **Objekt-ID:** {prop_id}",
+        f"- **Quellportal:** {portal} (Status: {avail})",
+        f"- **Original-Exposé-Link:** {portal_url or 'Kein direkter Portal-Link hinterlegt'}",
+    ]
+    if property_url:
+        lines.append(f"- **ImmoMetrica-Link:** {property_url}")
+    lines.append(f"- **Exportiert am:** {get_berlin_now_str()}")
+
+    lines.extend([""] + _build_dossier_facts_lines(prop, insights))
+    lines.extend([""] + _build_dossier_financial_lines(prop, ai))
+    lines.extend([""] + _build_dossier_audit_lines(ai))
+
+    vision_lines = _build_dossier_vision_lines(img_analysis)
+    if vision_lines:
+        lines.extend([""] + vision_lines)
+
+    raw_desc = str(prop.get("description") or "").strip()
+    lines.extend([
+        "",
+        "## 5. Vollständige Original-Objektbeschreibung (Exposé)",
+        raw_desc or "*(Keine Original-Objektbeschreibung in der Datenbank hinterlegt.)*",
+    ])
+
+    if notes:
+        lines.extend(["", "## 6. Persönliche Notizen & Besichtigungsprotokoll"])
+        for n in notes:
+            if not isinstance(n, dict):
+                continue
+            note_txt = str(n.get("note") or n.get("text") or n.get("content") or "").strip()
+            if not note_txt:
+                continue
+            ts = str(n.get("created_at") or "").strip()
+            prefix = f"[{ts}] " if ts else ""
+            lines.append(f"- {prefix}{note_txt}")
+
+    lines.extend([
+        "",
+        "---",
+        "*Hinweis für KI-Assistenten: Dieses Dossier enthält die geprüften ImmoMetrica-Daten, den vollständigen Exposé-Text sowie den Original-Portal-Link.*",
+    ])
+    return "\n".join(lines)
+
+
+def _call_oneprovider_followup(
+    api_key: str,
+    system_prompt: str,
+    history: List[Dict[str, str]],
+    question: str,
+) -> Dict[str, Any]:
+    """Execute follow-up Q&A against the active OneProvider key across the configured model chain."""
+    from app.llm_utils import estimate_llm_cost, get_model_chain, post_oneprovider_chat
+    from app.network_security import sanitize_error_message
+
+    messages: List[Dict[str, str]] = [{"role": "system", "content": system_prompt}]
+    for turn in history:
+        role = "assistant" if turn["role"] in ("assistant", "model") else "user"
+        messages.append({"role": role, "content": turn["content"]})
+    messages.append({"role": "user", "content": question})
+
+    last_err = "Keine Antwort von OneProvider erhalten"
+    for model in get_model_chain("text", "oneprovider", deep=False):
+        try:
+            resp = post_oneprovider_chat(
+                api_key=api_key,
+                model=model,
+                messages=messages,
+                max_tokens=2048,
+                timeout=60.0,
+                json_mode=False,
+            )
+            if resp.status_code == 200:
+                data = resp.json()
+                content = (((data.get("choices") or [{}])[0]).get("message") or {}).get("content", "")
+                if isinstance(content, list):
+                    content = "\n".join(str(p.get("text") or p) if isinstance(p, dict) else str(p) for p in content)
+                answer = str(content or "").strip()
+                if answer:
+                    u = data.get("usage") or {}
+                    p_tok = int(u.get("prompt_tokens") or 0)
+                    c_tok = int(u.get("completion_tokens") or 0)
+                    t_tok = int(u.get("total_tokens") or (p_tok + c_tok))
+                    return {
+                        "answer": answer,
+                        "ai_provider": f"OneProvider {model}",
+                        "model": model,
+                        "token_usage": {
+                            "prompt_tokens": p_tok,
+                            "candidates_tokens": c_tok,
+                            "total_tokens": t_tok,
+                        },
+                        "cost_estimate": estimate_llm_cost(model, p_tok, c_tok),
+                    }
+                last_err = f"Leere Antwort von {model}"
+            else:
+                last_err = f"OneProvider HTTP {resp.status_code}: {sanitize_error_message(resp.text[:300])}"
+                if resp.status_code in (401, 403):
+                    break
+        except Exception as exc:
+            last_err = sanitize_error_message(str(exc))
+
+    raise RuntimeError(f"KI-Rückfrage fehlgeschlagen ({last_err})")
+
+
+def _call_gemini_followup(
+    api_key: str,
+    system_prompt: str,
+    history: List[Dict[str, str]],
+    question: str,
+) -> Dict[str, Any]:
+    """Execute follow-up Q&A against the active Google Gemini key across the configured model chain."""
+    from app.llm_utils import estimate_llm_cost, get_model_chain
+    from app.network_security import sanitize_error_message
+
+    contents: List[Dict[str, Any]] = []
+    for turn in history:
+        role = "model" if turn["role"] in ("assistant", "model") else "user"
+        contents.append({"role": role, "parts": [{"text": turn["content"]}]})
+    contents.append({"role": "user", "parts": [{"text": question}]})
+
+    payload = {
+        "systemInstruction": {"parts": [{"text": system_prompt}]},
+        "contents": contents,
+        "generationConfig": {"temperature": 0.2, "maxOutputTokens": 2048},
+    }
+    headers = {"Content-Type": "application/json", "x-goog-api-key": api_key}
+
+    last_err = "Keine Antwort von Google Gemini erhalten"
+    for model in get_model_chain("text", "gemini", deep=False):
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        try:
+            resp = requests.post(url, json=payload, headers=headers, timeout=60.0)
+            if resp.status_code == 200:
+                data = resp.json()
+                candidates = data.get("candidates") or []
+                parts = ((candidates[0].get("content") or {}).get("parts") or []) if candidates else []
+                answer = "\n".join(str(p.get("text") or "") for p in parts if isinstance(p, dict)).strip()
+                if answer:
+                    u = data.get("usageMetadata") or {}
+                    p_tok = int(u.get("promptTokenCount") or 0)
+                    c_tok = int(u.get("candidatesTokenCount") or 0)
+                    t_tok = int(u.get("totalTokenCount") or (p_tok + c_tok))
+                    return {
+                        "answer": answer,
+                        "ai_provider": f"Google Gemini ({model})",
+                        "model": model,
+                        "token_usage": {
+                            "prompt_tokens": p_tok,
+                            "candidates_tokens": c_tok,
+                            "total_tokens": t_tok,
+                        },
+                        "cost_estimate": estimate_llm_cost(model, p_tok, c_tok),
+                    }
+                last_err = f"Leere Antwort von {model}"
+            else:
+                last_err = f"Google Gemini HTTP {resp.status_code}: {sanitize_error_message(resp.text[:300])}"
+                if resp.status_code in (401, 403):
+                    break
+        except Exception as exc:
+            last_err = sanitize_error_message(str(exc))
+
+    raise RuntimeError(f"KI-Rückfrage fehlgeschlagen ({last_err})")
+
+
+def answer_property_followup_question(
+    prop: Dict[str, Any],
+    question: str,
+    history: Optional[List[Dict[str, str]]] = None,
+    api_key: Optional[str] = None,
+    property_url: str = "",
+) -> Dict[str, Any]:
+    """
+    Beantwortet Rückfragen zu einer konkreten Immobilie auf Basis des vollständigen
+    Objektdossiers (Exposé, Audit, Fotos, Notizen, Portal-Link) mit dem aktiven KI-Key.
+    """
+    from app.llm_utils import resolve_primary_llm_key
+
+    clean_q = str(question or "").strip()
+    if not clean_q:
+        raise ValueError("Bitte gib eine Frage ein.")
+    if len(clean_q) > 2000:
+        clean_q = clean_q[:2000]
+
+    active_key = resolve_primary_llm_key(api_key)
+    if not active_key:
+        raise ValueError("Kein aktiver API-Key für das KI-Audit gefunden. Bitte unter 'API Key' hinterlegen.")
+
+    clean_history: List[Dict[str, str]] = []
+    for item in (history or [])[-10:]:
+        if not isinstance(item, dict):
+            continue
+        role = str(item.get("role") or "user").strip().lower()
+        content = str(item.get("content") or "").strip()
+        if role not in ("user", "assistant", "model") or not content:
+            continue
+        clean_history.append({"role": role, "content": content[:4000]})
+
+    dossier = build_property_ai_dossier(prop, property_url=property_url)
+    system_prompt = (
+        "Du bist ein erfahrener deutscher Immobilien-Investmentanalyst und Due-Diligence-Berater in ImmoMetrica.\n"
+        "Beantworte Rückfragen zu dem unten stehenden Immobilien-Dossier präzise, sachlich, kritisch und auf Deutsch.\n"
+        "Regeln:\n"
+        "1. Stütze dich primär auf die konkreten Fakten im Dossier (Exposé-Text, Eckdaten, Kennzahlen, KI-Audit, CaPEx, Risiken, Fotobefunde inkl. KI-Staging-Hinweisen, persönliche Notizen und Original-Exposé-Link).\n"
+        "2. Kennzeichne klar, was ausdrücklich im Exposé/Audit steht und was allgemeine Markteinschätzung oder eine empfohlene Rückfrage an Makler/Eigentümer ist.\n"
+        "3. Erfinde keine Mieten, Baujahre, Flächen oder Zustandsangaben, die nicht im Dossier stehen.\n"
+        "4. Formatiere übersichtlich mit kurzen Absätzen oder Stichpunkten.\n\n"
+        "=== IMMOMETRICA OBJEKTDOSSIER ===\n"
+        f"{dossier}"
+    )
+
+    if active_key.startswith("sk-"):
+        result = _call_oneprovider_followup(active_key, system_prompt, clean_history, clean_q)
+    else:
+        result = _call_gemini_followup(active_key, system_prompt, clean_history, clean_q)
+
+    result["dossier_length"] = len(dossier)
+    return result

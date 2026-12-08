@@ -473,7 +473,7 @@ window.immoAlertsModule = {
         console.warn('Auto-import from alert failed:', e);
       }
 
-      window.open(alertItem.portal_url, '_blank');
+      window.open(this.resolvePortalUrl ? this.resolvePortalUrl(alertItem.portal_url) : alertItem.portal_url, '_blank');
     }
   },
 

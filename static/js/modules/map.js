@@ -112,7 +112,7 @@ window.immoMapModule = {
       const safePlz = this.escapeHtml(prop.postal_code || '');
       const safeAddress = this.escapeHtml(prop.address || '');
       const safeImgUrl = prop.image_url ? this.safeHttpUrl(prop.image_url) : '#';
-      const safePortalUrl = this.safeHttpUrl(prop.portal_url || '');
+      const safePortalUrl = this.safeHttpUrl(this.resolvePortalUrl ? this.resolvePortalUrl(prop.portal_url || '') : (prop.portal_url || ''));
       const safePropId = Number(prop.id) || 0;
 
       tooltip.innerHTML = `
