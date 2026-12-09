@@ -396,6 +396,9 @@
                     <template x-if="selectedProperty.ai_analysis && selectedProperty.ai_analysis.ai_provider">
                       <span class="text-[10px] px-2 py-0.5 rounded bg-white/10 text-sky-200 border border-white/15 font-medium" x-text="`✨ ${selectedProperty.ai_analysis.ai_provider}`"></span>
                     </template>
+                    <template x-if="selectedProperty.ai_analysis && selectedProperty.ai_analysis.cost_estimate && selectedProperty.ai_analysis.cost_estimate.formatted_cents">
+                      <span class="text-[10px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-200 border border-emerald-400/30 font-semibold" x-text="`💶 ${selectedProperty.ai_analysis.cost_estimate.formatted_cents}`"></span>
+                    </template>
                     <template x-if="selectedProperty.image_analysis && (selectedProperty.image_analysis.vision_mode === 'ALL_PHOTOS' || selectedProperty.image_analysis.vision_mode === 'SMART_KEY_PHOTOS')">
                       <span class="text-[10px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-medium"
                             x-text="`✓ Alle Fotos analysiert (${selectedProperty.image_analysis.photos_analyzed_count || (selectedProperty.image_analysis.analyzed_photos || []).length} Bilder)`"></span>
@@ -413,6 +416,223 @@
                 <span x-text="isAuditing ? 'Ganzheitliche Prüfung läuft...' : 'Ganzheitliche Exposé-Prüfung (Zahlen, Text & Bilder)'"></span>
               </button>
             </div>
+
+            <!-- 🏛️ ZVG-GUTACHTEN-PDF & MAXIMALGEBOT-RECHNER -->
+            <template x-if="isZvgProperty(selectedProperty)">
+              <div class="p-4 sm:p-5 rounded-xl border-2 border-indigo-200 dark:border-indigo-800/80 bg-gradient-to-br from-indigo-50/80 via-white to-slate-50 dark:from-indigo-950/40 dark:via-slate-900 dark:to-slate-900 shadow-sm space-y-4">
+                <div class="flex flex-wrap items-center justify-between gap-3">
+                  <div class="space-y-1">
+                    <div class="flex flex-wrap items-center gap-2">
+                      <h5 class="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                        <span>🏛️ ZVG-Gutachten & Maximalgebot-Rechner</span>
+                      </h5>
+                      <template x-if="zvgBiddingCalc && zvgBiddingCalc.verdict_zone">
+                        <span class="text-[10px] font-bold px-2.5 py-0.5 rounded-full border"
+                              :class="formatZvgZoneClass(zvgBiddingCalc.verdict_zone)"
+                              x-text="formatZvgZoneLabel(zvgBiddingCalc.verdict_zone)"></span>
+                      </template>
+                      <template x-if="selectedProperty.ai_analysis?.zvg_gutachten?.success">
+                        <span class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-700"
+                              x-text="`✓ PDF (${selectedProperty.ai_analysis.zvg_gutachten.pages || 0} S. • ${(selectedProperty.ai_analysis.zvg_gutachten.photos_count || 0)} Fotos / ${(selectedProperty.ai_analysis.zvg_gutachten.blueprints_count || 0)} Grundrisse)`"></span>
+                      </template>
+                    </div>
+                    <p class="text-[11px] text-slate-600 dark:text-slate-400">
+                      0 % Maklerprovision • lokale XObject-PDF-Extraktion (0 ct) • inkl. 50 %-/70 %-ZVG-Grenzen, Bietersicherheit & Zielrendite-Deckel
+                    </p>
+                  </div>
+
+                  <button @click="extractZvgPdf(selectedProperty, Boolean(selectedProperty.ai_analysis?.zvg_gutachten?.success))"
+                          :disabled="isExtractingZvgPdf"
+                          class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold shadow-sm transition-all shrink-0">
+                    <i data-lucide="file-search" class="w-3.5 h-3.5 shrink-0" :class="isExtractingZvgPdf ? 'animate-pulse' : ''"></i>
+                    <span x-text="isExtractingZvgPdf ? 'PDF & Fotos werden extrahiert...' : (selectedProperty.ai_analysis?.zvg_gutachten?.success ? '↻ Gutachten-PDF neu einlesen (0 ct)' : '📄 Gutachten-PDF & Fotos auslesen (0 ct)')"></span>
+                  </button>
+                </div>
+
+                <template x-if="zvgExtractError">
+                  <div class="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300" x-text="zvgExtractError"></div>
+                </template>
+
+                <!-- Extracted PDF Facts Strip -->
+                <template x-if="selectedProperty.ai_analysis?.zvg_gutachten?.success">
+                  <div class="space-y-3">
+                    <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-2 text-xs">
+                      <div class="p-2.5 rounded-lg bg-white dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700">
+                        <span class="text-[10px] text-slate-500 dark:text-slate-400 block">Sachwert</span>
+                        <span class="font-bold text-slate-900 dark:text-white" x-text="selectedProperty.ai_analysis.zvg_gutachten.sachwert ? formatCurrency(selectedProperty.ai_analysis.zvg_gutachten.sachwert) : 'k.A.'"></span>
+                      </div>
+                      <div class="p-2.5 rounded-lg bg-white dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700">
+                        <span class="text-[10px] text-slate-500 dark:text-slate-400 block">Ertragswert</span>
+                        <span class="font-bold text-slate-900 dark:text-white" x-text="selectedProperty.ai_analysis.zvg_gutachten.ertragswert ? formatCurrency(selectedProperty.ai_analysis.zvg_gutachten.ertragswert) : 'k.A.'"></span>
+                      </div>
+                      <div class="p-2.5 rounded-lg bg-white dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700">
+                        <span class="text-[10px] text-slate-500 dark:text-slate-400 block">Bodenwert</span>
+                        <span class="font-bold text-slate-900 dark:text-white" x-text="selectedProperty.ai_analysis.zvg_gutachten.bodenwert ? formatCurrency(selectedProperty.ai_analysis.zvg_gutachten.bodenwert) : 'k.A.'"></span>
+                      </div>
+                      <div class="p-2.5 rounded-lg bg-white dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700">
+                        <span class="text-[10px] text-slate-500 dark:text-slate-400 block">Gutachter-Miete</span>
+                        <span class="font-bold text-emerald-700 dark:text-emerald-300" x-text="selectedProperty.ai_analysis.zvg_gutachten.gutachter_miete_monat ? `${formatCurrency(selectedProperty.ai_analysis.zvg_gutachten.gutachter_miete_monat)}/Mon.` : 'k.A.'"></span>
+                      </div>
+                      <div class="p-2.5 rounded-lg bg-white dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700">
+                        <span class="text-[10px] text-slate-500 dark:text-slate-400 block">Restnutzungsdauer</span>
+                        <span class="font-bold"
+                              :class="(selectedProperty.ai_analysis.zvg_gutachten.restnutzungsdauer_jahre && selectedProperty.ai_analysis.zvg_gutachten.restnutzungsdauer_jahre <= 15) ? 'text-rose-600 dark:text-rose-400' : 'text-slate-900 dark:text-white'"
+                              x-text="selectedProperty.ai_analysis.zvg_gutachten.restnutzungsdauer_jahre ? `${selectedProperty.ai_analysis.zvg_gutachten.restnutzungsdauer_jahre} Jahre` : 'k.A.'"></span>
+                      </div>
+                      <div class="p-2.5 rounded-lg bg-white dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700">
+                        <span class="text-[10px] text-slate-500 dark:text-slate-400 block">Innenbesichtigung</span>
+                        <span class="font-bold"
+                              :class="selectedProperty.ai_analysis.zvg_gutachten.innenbesichtigung === 'NONE' ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-700 dark:text-emerald-300'"
+                              x-text="selectedProperty.ai_analysis.zvg_gutachten.innenbesichtigung === 'NONE' ? 'Keine (Risiko!)' : (selectedProperty.ai_analysis.zvg_gutachten.innenbesichtigung === 'PARTIAL' ? 'Teilweise' : (selectedProperty.ai_analysis.zvg_gutachten.innenbesichtigung === 'FULL' ? 'Vollständig' : 'Unklar'))"></span>
+                      </div>
+                    </div>
+
+                    <template x-if="selectedProperty.ai_analysis.zvg_gutachten.is_liquidation">
+                      <div class="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/60 border border-rose-300 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200 font-semibold">
+                        ⚠️ Liquidationsobjekt laut Gutachten: Objekt wird voraussichtlich nach Bodenwert minus Freilegung/Abbruch bewertet!
+                      </div>
+                    </template>
+
+                    <template x-if="(selectedProperty.ai_analysis.zvg_gutachten.abt2_lasten && selectedProperty.ai_analysis.zvg_gutachten.abt2_lasten.length > 0) || (selectedProperty.ai_analysis.zvg_gutachten.bauschaeden_liste && selectedProperty.ai_analysis.zvg_gutachten.bauschaeden_liste.length > 0)">
+                      <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-[11px]">
+                        <template x-if="selectedProperty.ai_analysis.zvg_gutachten.abt2_lasten && selectedProperty.ai_analysis.zvg_gutachten.abt2_lasten.length > 0">
+                          <div class="p-2.5 rounded-lg bg-amber-50/90 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70">
+                            <div class="font-bold text-amber-900 dark:text-amber-300 mb-1">📜 Grundbuch Abt. II / Lasten</div>
+                            <ul class="space-y-0.5 text-amber-800 dark:text-amber-200 list-disc pl-4">
+                              <template x-for="(item, idx) in selectedProperty.ai_analysis.zvg_gutachten.abt2_lasten.slice(0, 4)" :key="`abt2-${idx}`">
+                                <li x-text="item"></li>
+                              </template>
+                            </ul>
+                          </div>
+                        </template>
+                        <template x-if="selectedProperty.ai_analysis.zvg_gutachten.bauschaeden_liste && selectedProperty.ai_analysis.zvg_gutachten.bauschaeden_liste.length > 0">
+                          <div class="p-2.5 rounded-lg bg-rose-50/90 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/70">
+                            <div class="font-bold text-rose-900 dark:text-rose-300 mb-1">🧱 Bauschäden & Baumängel laut Gutachten</div>
+                            <ul class="space-y-0.5 text-rose-800 dark:text-rose-200 list-disc pl-4">
+                              <template x-for="(dmg, idx) in selectedProperty.ai_analysis.zvg_gutachten.bauschaeden_liste.slice(0, 5)" :key="`dmg-${idx}`">
+                                <li x-text="dmg"></li>
+                              </template>
+                            </ul>
+                          </div>
+                        </template>
+                      </div>
+                    </template>
+                  </div>
+                </template>
+
+                <!-- 4-Anchor Maximalgebot Summary -->
+                <template x-if="zvgBiddingCalc && zvgBiddingCalc.verkehrswert > 0">
+                  <div class="space-y-3 pt-1">
+                    <div class="grid grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
+                      <div class="p-3 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                        <div class="text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">50 %-Grenze (§ 85a)</div>
+                        <div class="text-sm sm:text-base font-bold text-slate-900 dark:text-white mt-0.5" x-text="formatCurrency(zvgBiddingCalc.limit_50)"></div>
+                        <div class="text-[10px] text-slate-500 dark:text-slate-400">Versagung 1. Termin</div>
+                      </div>
+                      <div class="p-3 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                        <div class="text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">70 %-Grenze (§ 74a)</div>
+                        <div class="text-sm sm:text-base font-bold text-slate-900 dark:text-white mt-0.5" x-text="formatCurrency(zvgBiddingCalc.limit_70)"></div>
+                        <div class="text-[10px] text-slate-500 dark:text-slate-400">Sofort zuschlagssicher</div>
+                      </div>
+                      <div class="p-3 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                        <div class="text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">Verkehrswert (100 %)</div>
+                        <div class="text-sm sm:text-base font-bold text-sky-700 dark:text-sky-400 mt-0.5" x-text="formatCurrency(zvgBiddingCalc.verkehrswert)"></div>
+                        <div class="text-[10px] text-slate-600 dark:text-slate-300 font-medium" x-text="`10 % Sicherheit: ${formatCurrency(zvgBiddingCalc.bidder_security)}`"></div>
+                      </div>
+                      <div class="p-3 rounded-xl bg-indigo-600 text-white shadow-sm border border-indigo-500">
+                        <div class="text-[10px] font-semibold uppercase tracking-wide text-indigo-100">Empf. Maximalgebot</div>
+                        <div class="text-sm sm:text-base font-extrabold mt-0.5" x-text="zvgBiddingCalc.max_bid_recommended ? formatCurrency(zvgBiddingCalc.max_bid_recommended) : '—'"></div>
+                        <div class="text-[10px] text-indigo-100 font-semibold" x-text="zvgBiddingCalc.max_bid_pct_of_vw ? `${zvgBiddingCalc.max_bid_pct_of_vw} % vom VW` : 'Miete/Daten prüfen'"></div>
+                      </div>
+                    </div>
+
+                    <template x-if="zvgBiddingCalc.verdict_hint">
+                      <div class="text-[11px] px-3 py-2 rounded-lg bg-white/90 dark:bg-slate-800/80 border border-indigo-200/80 dark:border-indigo-800 text-slate-700 dark:text-slate-200" x-text="zvgBiddingCalc.verdict_hint"></div>
+                    </template>
+
+                    <!-- Interactive Bieter-Schieberegler -->
+                    <div class="p-3.5 rounded-xl bg-white dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700 space-y-3">
+                      <div class="flex flex-wrap items-center justify-between gap-2">
+                        <label class="text-xs font-bold text-slate-800 dark:text-slate-100">
+                          🎚️ Bieter-Schieberegler: Was passiert bei meinem Wunschgebot?
+                        </label>
+                        <span class="text-xs font-extrabold text-indigo-700 dark:text-indigo-300"
+                              x-text="`${formatCurrency(zvgCustomBid)} (${zvgBiddingCalc.evaluated_bid?.pct_of_vw || 0} % VW)`"></span>
+                      </div>
+
+                      <input type="range"
+                             class="w-full accent-indigo-600 cursor-pointer"
+                             :min="Math.max(1000, Math.round((zvgBiddingCalc.verkehrswert || 100000) * 0.35))"
+                             :max="Math.max(5000, Math.round((zvgBiddingCalc.verkehrswert || 100000) * 1.15))"
+                             step="500"
+                             x-model.number="zvgCustomBid"
+                             @input="scheduleZvgBiddingRecalc()">
+
+                      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+                        <div>
+                          <label class="block text-[10px] font-semibold text-slate-500 dark:text-slate-400 mb-1">Mein Gebot (€)</label>
+                          <input type="number" step="500" min="0"
+                                 x-model.number="zvgCustomBid"
+                                 @input="scheduleZvgBiddingRecalc()"
+                                 class="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-white font-semibold text-xs">
+                        </div>
+                        <div>
+                          <label class="block text-[10px] font-semibold text-slate-500 dark:text-slate-400 mb-1">Min. All-In-Zielrendite (%)</label>
+                          <input type="number" step="0.25" min="2" max="20"
+                                 x-model.number="zvgTargetYield"
+                                 @input="scheduleZvgBiddingRecalc()"
+                                 class="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-white font-semibold text-xs">
+                        </div>
+                        <div>
+                          <label class="block text-[10px] font-semibold text-slate-500 dark:text-slate-400 mb-1">Bestehenbleibende Rechte (€)</label>
+                          <input type="number" step="1000" min="0"
+                                 x-model.number="zvgAssumedRights"
+                                 @input="scheduleZvgBiddingRecalc()"
+                                 class="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-white font-semibold text-xs">
+                        </div>
+                      </div>
+
+                      <template x-if="zvgBiddingCalc.evaluated_bid">
+                        <div class="grid grid-cols-2 sm:grid-cols-5 gap-2 pt-1 text-xs">
+                          <div class="p-2 rounded-lg bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700">
+                            <span class="text-[10px] text-slate-500 dark:text-slate-400 block">NK (0 % Makler)</span>
+                            <span class="font-bold text-slate-900 dark:text-white" x-text="formatCurrency(zvgBiddingCalc.evaluated_bid.ancillary_costs)"></span>
+                          </div>
+                          <div class="p-2 rounded-lg bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700">
+                            <span class="text-[10px] text-slate-500 dark:text-slate-400 block">All-In-Invest</span>
+                            <span class="font-bold text-slate-900 dark:text-white" x-text="formatCurrency(zvgBiddingCalc.evaluated_bid.all_in_investment)"></span>
+                          </div>
+                          <div class="p-2 rounded-lg bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700">
+                            <span class="text-[10px] text-slate-500 dark:text-slate-400 block">All-In-Rendite</span>
+                            <span class="font-bold text-indigo-700 dark:text-indigo-300" x-text="`${zvgBiddingCalc.evaluated_bid.all_in_yield} %`"></span>
+                          </div>
+                          <div class="p-2 rounded-lg bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700">
+                            <span class="text-[10px] text-slate-500 dark:text-slate-400 block">Cashflow / Mon.</span>
+                            <span class="font-bold"
+                                  :class="zvgBiddingCalc.evaluated_bid.monthly_cashflow >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'"
+                                  x-text="formatCashflow(zvgBiddingCalc.evaluated_bid.monthly_cashflow)"></span>
+                          </div>
+                          <div class="p-2 rounded-lg bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700">
+                            <span class="text-[10px] text-slate-500 dark:text-slate-400 block">Benötigtes EK</span>
+                            <span class="font-bold text-slate-900 dark:text-white" x-text="formatCurrency(zvgBiddingCalc.evaluated_bid.equity_required)"></span>
+                          </div>
+                        </div>
+                      </template>
+
+                      <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <div class="text-[10px] text-slate-500 dark:text-slate-400"
+                             x-text="`Annahmen: ${zvgBiddingCalc.transfer_tax_percent}% GrESt + ${zvgBiddingCalc.court_fee_percent}% Gericht + ${zvgBiddingCalc.interim_interest_percent}% Zins = ${zvgBiddingCalc.ancillary_percent}% • CaPEx: ${formatCurrency(zvgBiddingCalc.capex_used || 0)}`"></div>
+                        <button @click="sendZvgBidToCalculator(selectedProperty, zvgCustomBid)"
+                                class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-indigo-500 dark:hover:bg-indigo-400 text-white text-xs font-semibold transition-all">
+                          <i data-lucide="calculator" class="w-3.5 h-3.5"></i>
+                          <span>Dieses Gebot im Cashflow-Rechner prüfen</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </template>
+              </div>
+            </template>
 
             <!-- 🔴 OFFLINE / GELÖSCHT BANNER -->
             <template x-if="selectedProperty.is_online === 0 || selectedProperty.availability_status === 'offline' || selectedProperty.ai_analysis?.knockout_reason === 'OFFLINE'">
@@ -2247,8 +2467,8 @@
             <i data-lucide="globe" class="w-5 h-5 text-white"></i>
           </div>
           <div>
-            <h3 class="font-bold text-base">Live-Metasuche über Portale</h3>
-            <p class="text-xs text-emerald-100">Crawlt frische Inserate direkt von Kleinanzeigen & Portalen</p>
+            <h3 class="font-bold text-base">Live-Suche über Portale</h3>
+            <p class="text-xs text-emerald-100">Durchsucht Kleinanzeigen, ImmoScout24, ZVG-Portal &amp; optional Immowelt</p>
           </div>
         </div>
         <button @click="if (!isScraping) showScrapeModal = false" class="p-1 rounded-lg hover:bg-white/20 text-white transition-colors">

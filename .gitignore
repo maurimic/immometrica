@@ -45,6 +45,7 @@ backups/
 scratch/
 export_llm/
 claude_raw.json
+zvg_media/
 
 # IDE
 .idea/

@@ -749,6 +749,7 @@ document.addEventListener('alpine:init', () => {
         this.aiFollowupMessages = [];
         this.aiFollowupError = '';
         this.aiFollowupLoading = false;
+        this.initZvgBiddingFromProperty(this.selectedProperty);
         this.detailModalOpen = true;
         this.modalActiveSection = view || 'audit';
         this.currentModalView = view || 'audit';
@@ -994,6 +995,7 @@ document.addEventListener('alpine:init', () => {
             if (data.property_updates) {
               Object.assign(this.selectedProperty, data.property_updates);
             }
+            this.initZvgBiddingFromProperty(this.selectedProperty);
             // Also refresh property description if newly extracted
             if (data.ai_audit.description_length > 0 && !this.selectedProperty.description) {
               const fullRes = this.handleAuthResponse(await fetch(`/api/properties/${property.id}`));

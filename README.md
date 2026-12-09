@@ -23,12 +23,11 @@ Unsere Deobfuskation und Source-Analyse der Produktions-Bundles (`bundle_v2.js`,
 
 ---
 
-### 2. Datenpipeline & 40+ Portale Metasuche
-ImmoMetrica aggregiert Inserate aus über 40 Quellen im DACH-Raum:
-* **Große Immobilienportale:** ImmoScout24, Immowelt, Immonet, Kleinanzeigen (ehemals eBay Kleinanzeigen).
-* **Behördliche Versteigerungen:** Offizielles Justizportal der Länder für Zwangsversteigerungen (**ZVG-Portal**).
-* **Regionale & Zeitungsportale:** Quoka, Kalaydo, MeineStadt, 1A-Immobilienmarkt sowie Makler-Schnittstellen.
-* **Deduplizierungs-Engine:** Erkennt Mehrfachinserate derselben Immobilie auf verschiedenen Portalen über Hash-Vergleiche von Wohnfläche, Zimmeranzahl, Adresse/Geokoordinaten und Bild-Hashing.
+### 2. Datenpipeline & Suche über 3–4 Portale
+ImmoMetrica aggregiert Inserate gezielt aus **3–4 angebundenen Quellen** in Deutschland (plus Einzel-URL-Import):
+* **Immer aktiv:** **Kleinanzeigen**, **ImmoScout24** und das offizielle Justizportal der Länder für Zwangsversteigerungen (**ZVG-Portal** inkl. Gutachten-PDF-Auswertung).
+* **Optional aktiv:** **Immowelt** (sobald ein aktiver `SCRAPER_API_KEY` / Proxy mit Kontingent konfiguriert ist).
+* **Deduplizierungs-Engine:** Erkennt doppelte URLs bzw. Mehrfachinserate im selben Portal und entfernt sie vor dem Import.
 * **Preishistorie & Preissenkungs-Detektor:** Protokolliert jeden Preiswechsel seit dem ersten Inseratstag (`firstSeenDate`, `daysOnline`). Preissenkungen werden visuell hervorgehoben (z.B. *-11% gesenkt*), da sie Verhandlungsspielraum signalisieren.
 
 ---

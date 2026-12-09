@@ -61,7 +61,7 @@ def _mcp_snippet_for_token(token: str) -> Dict[str, Any]:
 MCP_TOOLS = [
     {
         "name": "search_deals",
-        "description": "Searches aggregated real estate properties across 40+ portals based on investment criteria (price, yield, positive cashflow, undervalued properties, city, state, property type).",
+        "description": "Searches aggregated real estate properties across connected portals (Kleinanzeigen, ImmoScout24, ZVG-Portal, and optional Immowelt) based on investment criteria (price, yield, positive cashflow, undervalued properties, city, state, property type).",
         "parameters": {
             "type": "object",
             "properties": {

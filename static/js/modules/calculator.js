@@ -154,6 +154,36 @@ window.immoCalculatorModule = {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   },
 
+  async sendZvgBidToCalculator(prop, bidAmount = null) {
+    if (!prop) return;
+    const zvgPdf = prop.ai_analysis?.zvg_gutachten || {};
+    const zvgBid = this.zvgBiddingCalc || prop.ai_analysis?.zvg_bidding || {};
+    const effectiveBid = Number(
+      bidAmount ||
+      this.zvgCustomBid ||
+      zvgBid.evaluated_bid?.bid ||
+      zvgBid.max_bid_recommended ||
+      prop.purchase_price ||
+      0
+    );
+    await this.sendToCalculator(prop);
+    if (effectiveBid > 0) {
+      this.calc.price = Math.round(effectiveBid);
+    }
+    this.calc.commission_percent = 0;
+    const gutachterRent = Number(
+      zvgPdf.gutachter_miete_monat ||
+      prop.expected_rent ||
+      prop.ai_analysis?.metrics?.expected_monthly_rent ||
+      0
+    );
+    if ((!this.calc.rent || this.calc.rent <= 0) && gutachterRent > 0) {
+      this.calc.rent = Math.round(gutachterRent * 100) / 100;
+    }
+    this.runCalculator();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  },
+
   sendToCalculatorById(propertyId) {
     const prop = this.properties.find(p => p.id === propertyId);
     if (prop) {

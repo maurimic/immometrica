@@ -146,7 +146,7 @@ def build_pwa_manifest() -> dict:
         "id": "/",
         "name": "ImmoMetrica | Immobilien finden, die sich rechnen",
         "short_name": "ImmoMetrica",
-        "description": "Metasuche über 40+ Portale, Dealboard, Bewertung & Cashflow-Analyse",
+        "description": "Immobiliensuche über Kleinanzeigen, ImmoScout24, Immowelt & ZVG-Portal, Dealboard, Bewertung & Cashflow-Analyse",
         "start_url": "/",
         "scope": "/",
         "display": "standalone",

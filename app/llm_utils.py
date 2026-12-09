@@ -21,7 +21,6 @@ _MODEL_CHAINS: Dict[str, Dict[bool, Dict[str, List[str]]]] = {
         },
         True: {
             "oneprovider": [
-                "claude-sonnet-5-5",
                 "deepseek-v4-flash-vision-exp",
                 "deepseek-v4.1-flash",
                 "qwen3.8-max",
@@ -40,7 +39,6 @@ _MODEL_CHAINS: Dict[str, Dict[bool, Dict[str, List[str]]]] = {
         },
         True: {
             "oneprovider": [
-                "claude-sonnet-5-5",
                 "deepseek-v4-flash-vision-exp",
                 "qwen3.8-max",
                 "qwen3.8-flash",

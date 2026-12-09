@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Body, Query
 from typing import Dict, Any, Optional
-from app.calculator import calculate_cashflow, calculate_buy_costs, GRUNDERWERBSTEUER_DE
+from app.calculator import calculate_cashflow, calculate_buy_costs, calculate_zvg_max_bid, GRUNDERWERBSTEUER_DE
 from app.geo_resolver import resolve_location_and_tax
 from app.valuation import evaluate_property_valuation, CITY_BENCHMARKS
 from app.interest_service import (
@@ -127,6 +127,32 @@ def compute_deal_kpis(data: Dict[str, Any] = Body(...)):
         marginal_tax_rate=marginal_tax_rate
     )
     return result
+
+
+@router.post("/zvg-bidding")
+def compute_zvg_bidding(data: Dict[str, Any] = Body(...)):
+    """Compute procedural ZVG limits, recommended Max-Bid, and custom bid scenario."""
+    return calculate_zvg_max_bid(
+        verkehrswert=float(data.get("verkehrswert") or data.get("price") or 0.0),
+        monthly_rent=float(data.get("monthly_rent") or data.get("rent") or 0.0),
+        capex_costs=float(data.get("capex_costs") or data.get("renovation_costs") or 0.0),
+        market_value=float(data.get("market_value") or 0.0) or None,
+        assumed_rights_value=float(data.get("assumed_rights_value") or 0.0),
+        target_yield_percent=float(data.get("target_yield_percent") or 7.5),
+        zvg_risk_discount_percent=float(data["zvg_risk_discount_percent"]) if data.get("zvg_risk_discount_percent") is not None else None,
+        no_interior_inspection=bool(data.get("no_interior_inspection", True)),
+        is_liquidation=bool(data.get("is_liquidation", False)),
+        bodenwert=float(data.get("bodenwert") or 0.0),
+        state=data.get("state"),
+        postal_code=data.get("postal_code"),
+        city=data.get("city"),
+        interest_rate=float(data.get("interest_rate") or 3.8),
+        repayment_rate=float(data.get("repayment_rate") or 2.0),
+        additional_costs_monthly=float(data.get("additional_costs_monthly") or 0.0),
+        equity_percent=float(data.get("equity_percent") or 20.0),
+        buy_costs_from_equity=bool(data.get("buy_costs_from_equity", True)),
+        custom_bid=float(data["custom_bid"]) if data.get("custom_bid") is not None else None,
+    )
 
 @router.post("/evaluate-market")
 def evaluate_market(data: Dict[str, Any] = Body(...)):

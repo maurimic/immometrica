@@ -64,9 +64,16 @@ def extract_gallery_images(portal_url: str, source_portal: str = "", fallback_im
     """
     images = []
 
-    # ZVG-Portal notices do not expose photo galleries in HTML (official PDFs only)
+    # For ZVG-Portal notices, extract embedded photos/floorplans directly from the official Gutachten PDF
     if portal_url and ("zvg-portal.de" in portal_url.lower() or "zvg" in source_portal.lower()):
-        return []
+        try:
+            from app.scrapers.zvg_pdf import fetch_and_extract_zvg_pdf_bundle
+            pdf_bundle = fetch_and_extract_zvg_pdf_bundle(portal_url, extract_images=True)
+            if pdf_bundle.get("success") and pdf_bundle.get("gallery_images"):
+                images.extend(pdf_bundle["gallery_images"])
+        except Exception as e:
+            logger.debug(f"Failed to extract ZVG PDF gallery from {portal_url}: {e}")
+        return images[:24]
 
     # If portal is Immowelt, extract from live expose JSON
     if portal_url and ("immowelt.de" in portal_url.lower() or "immowelt" in source_portal.lower()):
@@ -1601,11 +1608,19 @@ def analyze_property_images(
         b64_tuple = None
         cv_score = 7.0
         try:
-            from app.network_security import validate_external_url
-            safe_url = validate_external_url(url)
-            r = requests.get(safe_url, headers=BROWSER_HEADERS, timeout=6.0)
-            if r.status_code == 200 and len(r.content) > 1000:
-                cv_res = classify_photo(r.content)
+            raw_img_bytes = None
+            if "/api/properties/zvg-photo" in str(url):
+                from app.scrapers.zvg_pdf import extract_local_zvg_photo_bytes
+                raw_img_bytes = extract_local_zvg_photo_bytes(str(url))
+            else:
+                from app.network_security import validate_external_url
+                safe_url = validate_external_url(url)
+                r = requests.get(safe_url, headers=BROWSER_HEADERS, timeout=6.0)
+                if r.status_code == 200:
+                    raw_img_bytes = r.content
+
+            if raw_img_bytes and len(raw_img_bytes) > 1000:
+                cv_res = classify_photo(raw_img_bytes)
                 photo_info["width"] = cv_res["width"]
                 photo_info["height"] = cv_res["height"]
                 photo_info["quality_score"] = cv_res["visual_quality_score"]
@@ -1616,14 +1631,14 @@ def analyze_property_images(
 
                 # Compress thumbnail to 384x384 JPEG quality 65 for ultra-fast, robust LLM transmission
                 try:
-                    t_img = PIL.Image.open(io.BytesIO(r.content)).convert("RGB")
+                    t_img = PIL.Image.open(io.BytesIO(raw_img_bytes)).convert("RGB")
                     t_img.thumbnail((384, 384), PIL.Image.Resampling.LANCZOS)
                     t_buf = io.BytesIO()
                     t_img.save(t_buf, format="JPEG", quality=65)
                     b64 = base64.b64encode(t_buf.getvalue()).decode("utf-8")
                     b64_tuple = ("image/jpeg", b64)
                 except Exception:
-                    b64 = base64.b64encode(r.content).decode("utf-8")
+                    b64 = base64.b64encode(raw_img_bytes).decode("utf-8")
                     b64_tuple = ("image/jpeg", b64)
         except Exception as e:
             logger.debug(f"Failed to fetch image {url}: {e}")

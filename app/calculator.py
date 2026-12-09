@@ -291,3 +291,178 @@ def calculate_cashflow(
         "no_offer_reason": no_offer_reason,
         "rates_by_term": drklein_quote.get("rates_by_term", []) if drklein_quote else []
     }
+
+
+def calculate_zvg_max_bid(
+    verkehrswert: float,
+    monthly_rent: float = 0.0,
+    capex_costs: float = 0.0,
+    market_value: Optional[float] = None,
+    assumed_rights_value: float = 0.0,
+    target_yield_percent: float = 7.5,
+    zvg_risk_discount_percent: Optional[float] = None,
+    no_interior_inspection: bool = True,
+    is_liquidation: bool = False,
+    bodenwert: float = 0.0,
+    state: Optional[str] = None,
+    postal_code: Optional[str] = None,
+    city: Optional[str] = None,
+    interest_rate: float = 3.8,
+    repayment_rate: float = 2.0,
+    additional_costs_monthly: float = 0.0,
+    equity_percent: float = 20.0,
+    buy_costs_from_equity: bool = True,
+    custom_bid: Optional[float] = None,
+) -> Dict[str, Any]:
+    """
+    Calculate procedural ZVG thresholds (50%, 70%, 10% security) and economic
+    maximum bare-bid limits ('Lohnt sich bis max. X EUR') combining target yield,
+    break-even cashflow, and market-value/liquidation safety caps.
+    """
+    vw = max(0.0, float(verkehrswert or 0.0))
+    rent_m = max(0.0, float(monthly_rent or 0.0))
+    annual_rent = rent_m * 12.0
+    capex = max(0.0, float(capex_costs or 0.0))
+    rights = max(0.0, float(assumed_rights_value or 0.0))
+    target_y = max(2.0, min(25.0, float(target_yield_percent or 7.5)))
+    risk_pct = float(zvg_risk_discount_percent) if zvg_risk_discount_percent is not None else (15.0 if no_interior_inspection else 10.0)
+    risk_pct = max(0.0, min(50.0, risk_pct))
+    eq_pct = max(0.0, min(100.0, float(equity_percent or 20.0)))
+    i_rate = max(0.5, float(interest_rate or 3.8))
+    r_rate = max(0.0, float(repayment_rate or 2.0))
+
+    geo = resolve_location_and_tax(postal_code=postal_code, city=city, state=state)
+    transfer_tax_pct = float(geo.get("tax_rate") or 6.5)
+    court_fee_pct = 0.7
+    interim_interest_pct = 0.7
+    ancillary_pct = round(transfer_tax_pct + court_fee_pct + interim_interest_pct, 2)
+    nk_factor = 1.0 + ancillary_pct / 100.0
+
+    # Conservative non-recoverable operating costs if omitted
+    eff_add_costs = max(0.0, float(additional_costs_monthly or 0.0))
+    if eff_add_costs <= 0.0 and rent_m > 0:
+        eff_add_costs = round(rent_m * 0.15, 2)
+
+    limit_50 = round(vw * 0.50, 2)
+    limit_70 = round(vw * 0.70, 2)
+    bidder_security = round(vw * 0.10, 2)
+
+    # 1. Yield-based max bare bid
+    if annual_rent > 0:
+        budget_all_in = annual_rent / (target_y / 100.0)
+        max_bid_yield = max(0.0, round((budget_all_in - capex - rights) / nk_factor, -2))
+    else:
+        max_bid_yield = None
+
+    # 2. Break-even cashflow max bare bid (monthly_rent - eff_add_costs - monthly_debt >= 0)
+    annual_debt_rate = (i_rate + r_rate) / 100.0
+    if rent_m > 0 and annual_debt_rate > 0:
+        net_op_annual = max(0.0, (rent_m - eff_add_costs) * 12.0)
+        max_loan = net_op_annual / annual_debt_rate
+        bid_loan_coeff = (1.0 - eq_pct / 100.0) + (0.0 if buy_costs_from_equity else (ancillary_pct / 100.0))
+        if bid_loan_coeff > 0.01:
+            max_bid_cashflow_zero = max(0.0, round((max_loan - capex - rights) / bid_loan_coeff, -2))
+        else:
+            max_bid_cashflow_zero = None
+    else:
+        max_bid_cashflow_zero = None
+
+    # 3. Substance / Market-value max bare bid
+    if is_liquidation:
+        liq_base = float(bodenwert or vw)
+        max_bid_substance = max(0.0, round(((liq_base - capex) * (1.0 - risk_pct / 100.0) - rights) / nk_factor, -2))
+    else:
+        eff_mv = max(float(market_value or 0.0), vw)
+        max_bid_substance = max(0.0, round(((eff_mv * (1.0 - risk_pct / 100.0)) - rights) / nk_factor, -2))
+
+    # Recommended max bid = strictest of yield target & substance cap (or substance if no rent / liquidation)
+    if is_liquidation or max_bid_yield is None:
+        max_bid_rec = max_bid_substance
+    else:
+        max_bid_rec = min(max_bid_yield, max_bid_substance)
+
+    max_bid_pct_of_vw = round((max_bid_rec / vw) * 100.0, 1) if vw > 0 else 0.0
+    if vw <= 0:
+        verdict_zone = "UNKNOWN"
+        verdict_hint = "Kein Verkehrswert hinterlegt."
+    elif max_bid_rec < limit_50:
+        verdict_zone = "SECOND_AUCTION_ONLY"
+        verdict_hint = "Unterhalb 50-%-Grenze: Wirtschaftlich erst im 2. Termin (nach Wegfall der 5/10- & 7/10-Grenzen) oder mit geringeren Sanierungskosten sinnvoll."
+    elif max_bid_rec < limit_70:
+        verdict_zone = "CORRIDOR_50_70"
+        verdict_hint = "Zwischen 50 % und 70 % des Verkehrswerts: Zuschlagschance im 1. Termin nur, wenn Gläubiger nicht nach § 74a ZVG widerspricht (sonst 2. Termin)."
+    else:
+        verdict_zone = "FIRST_AUCTION_VIABLE"
+        verdict_hint = "Über 70 % des Verkehrswerts: Im 1. Versteigerungstermin ohne Gläubiger-Versagungsschutz direkt zuschlagsfähig."
+
+    def _eval_bid(label: str, bid: float) -> Dict[str, Any]:
+        b = max(0.0, round(float(bid or 0.0), 2))
+        anc = round(b * (ancillary_pct / 100.0), 2)
+        all_in = round(b + anc + capex + rights, 2)
+        eq_for_bid = round(b * (eq_pct / 100.0), 2)
+        cash_needed = round(max(bidder_security, eq_for_bid + (anc if buy_costs_from_equity else 0.0)), 2)
+        loan = max(0.0, round(all_in - eq_for_bid - (anc if buy_costs_from_equity else 0.0), 2))
+        m_rate = round(loan * annual_debt_rate / 12.0, 2)
+        m_cf = round(rent_m - m_rate - eff_add_costs, 2) if rent_m > 0 else None
+        g_yield = round((annual_rent / b) * 100.0, 2) if (b > 0 and annual_rent > 0) else 0.0
+        a_yield = round((annual_rent / all_in) * 100.0, 2) if (all_in > 0 and annual_rent > 0) else 0.0
+        return {
+            "label": label,
+            "bid": b,
+            "pct_of_vw": round((b / vw) * 100.0, 1) if vw > 0 else 0.0,
+            "ancillary_costs": anc,
+            "capex_costs": round(capex, 2),
+            "rights_value": round(rights, 2),
+            "all_in_investment": all_in,
+            "equity_required": cash_needed,
+            "loan_amount": loan,
+            "monthly_rate": m_rate,
+            "monthly_cashflow": m_cf,
+            "gross_yield": g_yield,
+            "all_in_yield": a_yield,
+            "above_50": b >= limit_50,
+            "above_70": b >= limit_70,
+        }
+
+    scenarios = []
+    if vw > 0:
+        for lbl, val in (
+            ("50-%-Mindestgebot", limit_50),
+            ("60 % Verkehrswert", round(vw * 0.60, 2)),
+            ("70-%-Grenze", limit_70),
+            ("Empf. Maximalgebot", max_bid_rec),
+            ("85 % Verkehrswert", round(vw * 0.85, 2)),
+            ("100 % Verkehrswert", vw),
+        ):
+            scenarios.append(_eval_bid(lbl, val))
+
+    evaluated_bid = _eval_bid("Dein Test-Gebot", custom_bid if custom_bid is not None else max_bid_rec)
+
+    return {
+        "verkehrswert": vw,
+        "limit_50": limit_50,
+        "limit_70": limit_70,
+        "bidder_security": bidder_security,
+        "state": geo.get("state") or state or "Nordrhein-Westfalen",
+        "transfer_tax_percent": transfer_tax_pct,
+        "court_fee_percent": court_fee_pct,
+        "interim_interest_percent": interim_interest_pct,
+        "ancillary_percent": ancillary_pct,
+        "commission_percent": 0.0,
+        "monthly_rent_used": round(rent_m, 2),
+        "additional_costs_monthly": eff_add_costs,
+        "capex_used": round(capex, 2),
+        "assumed_rights_value": round(rights, 2),
+        "target_yield_percent": target_y,
+        "zvg_risk_discount_percent": risk_pct,
+        "is_liquidation": bool(is_liquidation),
+        "max_bid_yield": max_bid_yield,
+        "max_bid_cashflow_zero": max_bid_cashflow_zero,
+        "max_bid_substance": max_bid_substance,
+        "max_bid_recommended": max_bid_rec,
+        "max_bid_pct_of_vw": max_bid_pct_of_vw,
+        "verdict_zone": verdict_zone,
+        "verdict_hint": verdict_hint,
+        "evaluated_bid": evaluated_bid,
+        "scenarios": scenarios,
+    }

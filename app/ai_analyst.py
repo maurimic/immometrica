@@ -2516,6 +2516,13 @@ def reconcile_capex_with_images(
                     market_value_per_sqm=float(m.get("market_value_per_sqm") or 0.0),
                     is_value_add=verdict["is_value_add"],
                 )
+        if updated.get("zvg_gutachten") or updated.get("zvg_bidding") or _detect_foreclosure(property_data, insights, updated.get("risks")):
+            updated["zvg_bidding"] = build_zvg_bidding_for_report(
+                property_data,
+                m,
+                new_capex,
+                updated.get("zvg_gutachten"),
+            )
     return updated
 
 
@@ -3124,6 +3131,176 @@ def compute_investment_metrics(property_data: Dict[str, Any], insights: Dict[str
 # 6. GESAMT-GUTACHTEN ERSTELLUNG (LLM-FIRST HYBRID ENGINE)
 # ==============================================================================
 
+
+def _compact_zvg_pdf_summary(zvg_pdf: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Strip large text digest before persisting ZVG Gutachten metadata inside ai_analysis."""
+    if not isinstance(zvg_pdf, dict) or not zvg_pdf.get("success"):
+        return None
+    skip_keys = {"digest_text", "photo_meta", "gallery_images"}
+    return {k: v for k, v in zvg_pdf.items() if k not in skip_keys}
+
+
+def _apply_zvg_pdf_to_insights(
+    insights: Dict[str, Any],
+    zvg_pdf: Optional[Dict[str, Any]],
+    property_data: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Enrich extracted insights deterministically with parsed ZVG Gutachten facts."""
+    if not isinstance(zvg_pdf, dict) or not zvg_pdf.get("success"):
+        return insights
+
+    insights["commission_free"] = True
+    insights["commission_percent"] = 0.0
+    if zvg_pdf.get("baujahr_pdf") and not insights.get("year_built_extracted"):
+        insights["year_built_extracted"] = int(zvg_pdf["baujahr_pdf"])
+    if zvg_pdf.get("grundstuecksflaeche_pdf") and not insights.get("land_area_extracted"):
+        insights["land_area_extracted"] = float(zvg_pdf["grundstuecksflaeche_pdf"])
+    if zvg_pdf.get("gutachter_miete_monat") and not insights.get("target_expose_monthly_rent"):
+        insights["target_expose_monthly_rent"] = float(zvg_pdf["gutachter_miete_monat"])
+    if zvg_pdf.get("rent_status") == "LEERSTAND" and not property_data.get("current_rent"):
+        insights["is_rented"] = False
+        insights.pop("extracted_rent", None)
+    if zvg_pdf.get("is_liquidation"):
+        insights["zvg_liquidation"] = True
+    return insights
+
+
+def _append_zvg_pdf_risks(risks: List[Dict[str, Any]], zvg_pdf: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Add explicit ZVG Gutachten warnings (Liquidation, Abt. II, Industriegebiet, Bauzustand)."""
+    if not isinstance(zvg_pdf, dict) or not zvg_pdf.get("success"):
+        return risks
+
+    existing_titles = " ".join(str(r.get("title") or "").lower() for r in risks if isinstance(r, dict))
+    if zvg_pdf.get("is_liquidation") and "liquidation" not in existing_titles:
+        boden = zvg_pdf.get("bodenwert")
+        boden_str = f" (Bodenwert laut Gutachten ca. {fmt_de(boden)} €)" if boden else ""
+        risks.insert(0, {
+            "category": "ZVG-Gutachten",
+            "severity": "CRITICAL",
+            "badge": "🚨 Liquidationsobjekt",
+            "title": "Liquidationsobjekt laut Gutachten (Abriss-/Bodenwert-Ansatz)",
+            "description": f"Das gerichtliche Gutachten bewertet die Immobilie unter Berücksichtigung von Freilegungs-/Abbruchkosten auf Basis des Bodenwerts{boden_str}.",
+            "impact": "Keine klassische Bestandsrendite unterstellbar; Wirtschaftlichkeit hängt allein vom Bodenwert abzgl. Abriss/Neubau ab.",
+            "action": "PDF-Abschnitt zur Folgenutzung und geschätzten Freilegungskosten prüfen.",
+        })
+
+    abt2 = zvg_pdf.get("abt2_lasten") or []
+    if abt2 and "abteilung ii" not in existing_titles:
+        risks.append({
+            "category": "ZVG-Grundbuch",
+            "severity": "HIGH",
+            "badge": "⚖️ Abt. II prüfen",
+            "title": "Grundbuch-Eintragung in Abteilung II laut Gutachten prüfen",
+            "description": "; ".join(str(x) for x in abt2[:3]),
+            "impact": "Bestehenbleibende Rechte im geringsten Gebot (z. B. Vormerkung/Nießbrauch/Wohnrecht) erhöhen das wirtschaftliche Gebot.",
+            "action": "Vor dem Termin vom Rechtspfleger/Gericht klären lassen, ob die Eintragung durch den Zuschlag erlischt oder bestehen bleibt.",
+        })
+
+    for warn in (zvg_pdf.get("special_warnings") or []):
+        w_low = str(warn).lower()
+        if "industriegebiet" in w_low and "industriegebiet" not in existing_titles:
+            risks.append({
+                "category": "ZVG-Planungsrecht",
+                "severity": "HIGH",
+                "badge": "🏭 FNP Industriegebiet",
+                "title": "Lage im Industriegebiet laut Flächennutzungsplan",
+                "description": str(warn),
+                "impact": "Wohnerweiterung, Umbaugenehmigungen oder Vermietbarkeit können bauplanungsrechtlich eingeschränkt sein.",
+                "action": "Bestandsschutz und zulässige Nutzung vor Gebot beim Stadtbauamt prüfen.",
+            })
+        elif "restnutzungsdauer" in w_low and "restnutzungsdauer" not in existing_titles:
+            risks.append({
+                "category": "ZVG-Substanz",
+                "severity": "HIGH",
+                "badge": "🏚️ Kurze RND",
+                "title": str(warn),
+                "description": "Das Gutachten setzt nur noch eine stark begrenzte wirtschaftliche Restnutzungsdauer an (erhöhter Modernisierungs-/CaPEx-Bedarf).",
+                "impact": "Finanzierbarkeit (Beleihungswert/Laufzeit) und Instandhaltungsrücklagen genau kalkulieren.",
+                "action": "Realistische Sanierungskosten (Dach, Heizung, Fenster, Leitungen) in das Maximalgebot einrechnen.",
+            })
+
+    schaden = zvg_pdf.get("bauschaeden_liste") or []
+    if schaden and "bauschäden laut gutachten" not in existing_titles:
+        risks.append({
+            "category": "ZVG-Substanz",
+            "severity": "MEDIUM",
+            "badge": f"🧱 {len(schaden)} Gutachten-Mängel",
+            "title": "Bauschäden laut Gutachten-PDF dokumentiert",
+            "description": "; ".join(str(x) for x in schaden[:4]),
+            "impact": "Belegte Instandhaltungskosten reduzieren das wirtschaftlich sinnvolle Bargebot.",
+            "action": "Positionen in der Fotodokumentation des Gutachtens (PDF-Bilder) ansehen und CaPEx anpassen.",
+        })
+    return risks
+
+
+def build_zvg_bidding_for_report(
+    property_data: Optional[Dict[str, Any]],
+    metrics: Optional[Dict[str, Any]],
+    capex: Optional[Dict[str, Any]],
+    zvg_gutachten: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Build deterministic ZVG auction thresholds & Max-Bid evaluation for a property."""
+    from app.calculator import calculate_zvg_max_bid
+
+    prop = property_data or {}
+    m = metrics or {}
+    c = capex or {}
+    z = zvg_gutachten if isinstance(zvg_gutachten, dict) else {}
+
+    vw = float(z.get("verkehrswert_pdf") or m.get("purchase_price") or prop.get("purchase_price") or 0.0)
+    cur_rent = float(m.get("current_monthly_rent") or prop.get("current_rent") or 0.0)
+    gut_rent = float(z.get("gutachter_miete_monat") or 0.0)
+    exp_rent = float(m.get("expected_monthly_rent") or prop.get("expected_rent") or 0.0)
+    if cur_rent > 0:
+        used_rent = cur_rent
+    elif gut_rent > 0:
+        used_rent = gut_rent
+    else:
+        used_rent = exp_rent
+
+    bew_jahr = float(z.get("bewirtschaftungskosten_jahr") or 0.0)
+    add_costs_m = round(bew_jahr / 12.0, 2) if bew_jahr > 0 else float(m.get("additional_costs") or 0.0)
+    capex_val = float(c.get("total_capex") or 0.0)
+
+    mv_candidates = [
+        float(m.get("market_value") or prop.get("market_value") or 0.0),
+        float(z.get("ertragswert") or 0.0),
+        float(z.get("sachwert") or 0.0),
+        vw,
+    ]
+    eff_mv = max(mv_candidates)
+    no_interior = str(z.get("innenbesichtigung") or "NONE").upper() == "NONE"
+
+    return calculate_zvg_max_bid(
+        verkehrswert=vw,
+        monthly_rent=used_rent,
+        capex_costs=capex_val,
+        market_value=eff_mv,
+        assumed_rights_value=0.0,
+        target_yield_percent=7.5,
+        no_interior_inspection=no_interior,
+        is_liquidation=bool(z.get("is_liquidation")),
+        bodenwert=float(z.get("bodenwert") or 0.0),
+        state=m.get("state") or prop.get("state"),
+        postal_code=prop.get("postal_code"),
+        city=m.get("corrected_city") or prop.get("city"),
+        interest_rate=float(m.get("applied_interest_rate") or 3.8),
+        repayment_rate=2.0,
+        additional_costs_monthly=add_costs_m,
+    )
+
+
+def _infer_model_from_provider_label(ai_provider: str) -> str:
+    txt = str(ai_provider or "")
+    m = re.search(r"OneProvider\s+([^\s]+)", txt)
+    if m:
+        return m.group(1)
+    m2 = re.search(r"\(([^)]+)\)", txt)
+    if m2 and "fallback" not in m2.group(1).lower():
+        return m2.group(1)
+    return "deepseek-v4-flash-vision-exp"
+
+
 def generate_ai_due_diligence_report(
     property_data: Dict[str, Any],
     full_description: str = "",
@@ -3228,11 +3405,14 @@ def generate_ai_due_diligence_report(
         }
 
     # 1. Baseline deterministic parsing + optional Live LLM semantic extraction
+    zvg_pdf_raw = (details or {}).get("zvg_pdf") or (property_data or {}).get("_zvg_pdf")
     base_insights = extract_listing_insights(desc_clean, details or {}, property_data)
+    base_insights = _apply_zvg_pdf_to_insights(base_insights, zvg_pdf_raw, property_data or {})
     llm_raw = call_llm_text_analysis(desc_clean, property_data, details=details, api_key=api_key, deep_analysis=deep_analysis)
 
     if llm_raw:
         insights = _merge_llm_into_insights(base_insights, llm_raw, property_data)
+        insights = _apply_zvg_pdf_to_insights(insights, zvg_pdf_raw, property_data or {})
         insights["used_llm"] = True
         used_llm = True
         ai_provider = llm_raw.get("ai_provider", "Google Gemini Text-KI (Live API-Key)")
@@ -3250,6 +3430,7 @@ def generate_ai_due_diligence_report(
 
     # 4. Versteckte Probleme & Risiken
     risks = detect_hidden_problems_and_risks(insights, property_data, capex)
+    risks = _append_zvg_pdf_risks(risks, zvg_pdf_raw)
 
     # 5. Ganzheitliches Scoring & Stage-4-Verdict (Zahlen, Text & Bilder)
     # Price discrepancy check between portal purchase_price and exposé text
@@ -3482,6 +3663,17 @@ def generate_ai_due_diligence_report(
     doc_request = build_missing_documents_request(property_data, interim_report)
 
     tok_usage = llm_raw.get("token_usage") if (llm_raw and isinstance(llm_raw, dict) and "token_usage" in llm_raw) else {"prompt_tokens": 0, "candidates_tokens": 0, "total_tokens": 0}
+    from app.llm_utils import estimate_llm_cost
+    text_cost_est = estimate_llm_cost(
+        _infer_model_from_provider_label(ai_provider),
+        tok_usage.get("prompt_tokens", 0),
+        tok_usage.get("candidates_tokens", 0),
+    )
+
+    zvg_gutachten = _compact_zvg_pdf_summary(zvg_pdf_raw)
+    zvg_bidding = None
+    if zvg_gutachten or _detect_foreclosure(property_data, clean_insights, risks):
+        zvg_bidding = build_zvg_bidding_for_report(property_data, metrics, capex, zvg_gutachten)
 
     return {
         "timestamp": get_berlin_now_str(),
@@ -3489,6 +3681,7 @@ def generate_ai_due_diligence_report(
         "used_llm": used_llm,
         "ai_provider": ai_provider,
         "token_usage": tok_usage,
+        "cost_estimate": text_cost_est,
         "score": score,
         "status": status,
         "status_label": status_label,
@@ -3503,6 +3696,8 @@ def generate_ai_due_diligence_report(
         "capex": capex,
         "risks": risks,
         "insights": clean_insights,
+        "zvg_gutachten": zvg_gutachten,
+        "zvg_bidding": zvg_bidding,
         "description_length": len(full_description or ""),
         "missing_documents": doc_request.get("missing_documents", []),
         "doc_checklist": doc_request.get("missing_documents", []),
@@ -4005,6 +4200,49 @@ def build_property_ai_dossier(prop: Dict[str, Any], property_url: str = "") -> s
     lines.extend([""] + _build_dossier_facts_lines(prop, insights))
     lines.extend([""] + _build_dossier_financial_lines(prop, ai))
     lines.extend([""] + _build_dossier_audit_lines(ai))
+
+    zvg_pdf = ai.get("zvg_gutachten") if isinstance(ai.get("zvg_gutachten"), dict) else None
+    zvg_bid = ai.get("zvg_bidding") if isinstance(ai.get("zvg_bidding"), dict) else None
+    if zvg_pdf or zvg_bid:
+        lines.extend(["", "## 3b. ZVG-Gutachten & Maximalgebot-Analyse"])
+        if zvg_pdf:
+            if zvg_pdf.get("verkehrswert_pdf"):
+                lines.append(f"- **Verkehrswert (Gutachten-PDF):** {fmt_de(zvg_pdf['verkehrswert_pdf'])} €")
+            if zvg_pdf.get("sachwert"):
+                lines.append(f"- **Sachwert (Gutachten):** {fmt_de(zvg_pdf['sachwert'])} €")
+            if zvg_pdf.get("ertragswert"):
+                lines.append(f"- **Ertragswert (Gutachten):** {fmt_de(zvg_pdf['ertragswert'])} €")
+            if zvg_pdf.get("bodenwert"):
+                lines.append(f"- **Bodenwert (Gutachten):** {fmt_de(zvg_pdf['bodenwert'])} €")
+            if zvg_pdf.get("gutachter_miete_monat"):
+                lines.append(f"- **Marktübliche Kaltmiete laut Gutachten:** {fmt_de(zvg_pdf['gutachter_miete_monat'])} €/M ({fmt_de(zvg_pdf.get('rohertrag_jahr') or 0)} €/Jahr)")
+            if zvg_pdf.get("restnutzungsdauer_jahre"):
+                lines.append(f"- **Restnutzungsdauer (RND):** {zvg_pdf['restnutzungsdauer_jahre']} Jahre")
+            if zvg_pdf.get("sicherheitsabschlag_pct"):
+                lines.append(f"- **Bereits eingerechneter Sicherheitsabschlag im VW:** {fmt_de(zvg_pdf['sicherheitsabschlag_pct'], 0)} %")
+            lines.append(f"- **Innenbesichtigung durch Gutachter:** {zvg_pdf.get('innenbesichtigung', 'UNBEKANNT')} | **Mietstatus:** {zvg_pdf.get('rent_status', 'UNBEKANNT')}")
+            if zvg_pdf.get("is_liquidation"):
+                lines.append("- **⚠️ LIQUIDATIONSOBJEKT:** Bewertung erfolgt über Bodenwert abzgl. Freilegungs-/Abbruchkosten.")
+            if zvg_pdf.get("abt2_lasten"):
+                lines.append(f"- **Abt. II Grundbuch-Einträge:** {'; '.join(str(x) for x in zvg_pdf['abt2_lasten'])}")
+            if zvg_pdf.get("bauschaeden_liste"):
+                lines.append(f"- **Bauschäden laut Gutachten:** {'; '.join(str(x) for x in zvg_pdf['bauschaeden_liste'])}")
+        if zvg_bid:
+            lines.append(
+                f"- **ZVG-Grenzen:** 50-%-Mindestgebot {fmt_de(zvg_bid.get('limit_50') or 0)} € | "
+                f"70-%-Grenze {fmt_de(zvg_bid.get('limit_70') or 0)} € | "
+                f"10 % Bietersicherheit {fmt_de(zvg_bid.get('bidder_security') or 0)} €"
+            )
+            lines.append(
+                f"- **Empfohlenes Maximalgebot (Lohnt sich bis):** {fmt_de(zvg_bid.get('max_bid_recommended') or 0)} € "
+                f"({fmt_de(zvg_bid.get('max_bid_pct_of_vw') or 0, 1)} % vom VW) — {zvg_bid.get('verdict_hint', '')}"
+            )
+            if zvg_bid.get("max_bid_yield") is not None:
+                lines.append(f"- **Ertrags-Maximalgebot ({fmt_de(zvg_bid.get('target_yield_percent') or 7.5, 1)} % Zielrendite):** {fmt_de(zvg_bid['max_bid_yield'])} €")
+            if zvg_bid.get("max_bid_cashflow_zero") is not None:
+                lines.append(f"- **Cashflow-Break-Even-Maximalgebot (CF >= 0 €):** {fmt_de(zvg_bid['max_bid_cashflow_zero'])} €")
+            if zvg_bid.get("max_bid_substance") is not None:
+                lines.append(f"- **Substanz-/Sicherheits-Maximalgebot:** {fmt_de(zvg_bid['max_bid_substance'])} €")
 
     vision_lines = _build_dossier_vision_lines(img_analysis)
     if vision_lines:

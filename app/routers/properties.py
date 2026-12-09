@@ -388,6 +388,26 @@ def download_zvg_attachment(
     )
 
 
+@router.get("/zvg-photo")
+def get_cached_zvg_photo(
+    zvg_id: str = Query(...),
+    name: str = Query(...),
+):
+    """Serve an extracted image from a cached ZVG Gutachten PDF safely."""
+    from app.scrapers.zvg_pdf import _DIGITS_RE, _IMAGE_NAME_RE, resolve_cached_zvg_photo_path
+
+    if not _DIGITS_RE.fullmatch(str(zvg_id or "").strip()) or not _IMAGE_NAME_RE.fullmatch(str(name or "").strip()):
+        raise HTTPException(status_code=400, detail="Ungültige Bildparameter")
+
+    path = resolve_cached_zvg_photo_path(zvg_id, name)
+    if not path:
+        raise HTTPException(status_code=404, detail="ZVG-Bild nicht gefunden")
+
+    with open(path, "rb") as f:
+        raw = f.read()
+    return Response(content=raw, media_type="image/jpeg", headers={"X-Content-Type-Options": "nosniff"})
+
+
 def resolve_active_audit_api_key(
     payload: Optional[Dict[str, Any]] = None,
     request: Optional[Request] = None,
@@ -555,6 +575,132 @@ def ask_property_ai_followup(
         "property_id": property_id,
         **result,
     }
+
+
+@router.post("/{property_id}/zvg-extract")
+def extract_property_zvg_pdf(
+    property_id: int,
+    payload: Optional[Dict[str, Any]] = Body(default=None),
+):
+    """
+    Download and parse the official ZVG Gutachten PDF (0 API-Cent cost locally):
+    extracts valuation figures, Abt. II/construction damages, embedded photos/plans,
+    and calculates ZVG procedural limits & Max-Bid recommendation.
+    """
+    from app.ai_analyst import (
+        _append_zvg_pdf_risks,
+        _apply_zvg_pdf_to_insights,
+        _compact_zvg_pdf_summary,
+        build_zvg_bidding_for_report,
+    )
+    from app.scrapers.zvg_pdf import fetch_and_extract_zvg_pdf_bundle
+
+    prop = _load_property_with_context(property_id)
+    portal_url = str(prop.get("portal_url") or "").strip()
+    if "zvg-portal.de" not in portal_url.lower() or "zvg_id=" not in portal_url.lower():
+        raise HTTPException(status_code=400, detail="Objekt besitzt keine ZVG-Portal-Detail-URL")
+
+    force_refresh = bool(payload.get("force_refresh")) if isinstance(payload, dict) else False
+    pdf_bundle = fetch_and_extract_zvg_pdf_bundle(portal_url, extract_images=True, force_refresh=force_refresh)
+    if not pdf_bundle.get("success"):
+        raise HTTPException(status_code=502, detail=pdf_bundle.get("error") or "ZVG-Gutachten-PDF konnte nicht geladen werden")
+
+    compact_pdf = _compact_zvg_pdf_summary(pdf_bundle)
+    new_gallery = list(pdf_bundle.get("gallery_images") or [])
+    photo_meta = list(pdf_bundle.get("photo_meta") or [])
+
+    # Pick first real building photo (preferring photo over blueprint) as cover thumbnail
+    first_photo = next((m["url"] for m in photo_meta if m.get("kind") == "photo"), None) or (new_gallery[0] if new_gallery else None)
+    cur_img = str(prop.get("image_url") or "").strip()
+    if first_photo and (not cur_img or "unsplash" in cur_img or len(cur_img) < 15):
+        prop["image_url"] = first_photo
+
+    if new_gallery:
+        prop["gallery_images"] = new_gallery
+    if pdf_bundle.get("wohnflaeche_pdf") and float(prop.get("living_space") or 0) <= 0:
+        prop["living_space"] = float(pdf_bundle["wohnflaeche_pdf"])
+    if pdf_bundle.get("grundstuecksflaeche_pdf") and float(prop.get("land_area") or 0) <= 0:
+        prop["land_area"] = float(pdf_bundle["grundstuecksflaeche_pdf"])
+    if pdf_bundle.get("baujahr_pdf") and not prop.get("year_built"):
+        prop["year_built"] = int(pdf_bundle["baujahr_pdf"])
+
+    existing_ai = prop.get("ai_analysis") if isinstance(prop.get("ai_analysis"), dict) else None
+    desc_enriched = str(prop.get("description") or "").strip()
+    if pdf_bundle.get("digest_text") and "GUTACHTEN-PDF AUSZUG" not in desc_enriched:
+        desc_enriched = f"{desc_enriched}\n\n--- GUTACHTEN-PDF AUSZUG ---\n{pdf_bundle['digest_text']}".strip()
+
+    if existing_ai:
+        insights = _apply_zvg_pdf_to_insights(dict(existing_ai.get("insights") or {}), pdf_bundle, prop)
+        existing_ai["insights"] = insights
+        existing_ai["zvg_gutachten"] = compact_pdf
+        existing_ai["risks"] = _append_zvg_pdf_risks(list(existing_ai.get("risks") or []), pdf_bundle)
+        existing_ai["zvg_bidding"] = build_zvg_bidding_for_report(
+            prop,
+            existing_ai.get("metrics") or {},
+            existing_ai.get("capex") or {},
+            compact_pdf,
+        )
+        updated_report = existing_ai
+    else:
+        updated_report = generate_ai_due_diligence_report(
+            prop,
+            desc_enriched,
+            details={"zvg_pdf": pdf_bundle},
+            api_key=None,
+            image_analysis=prop.get("image_analysis") if isinstance(prop.get("image_analysis"), dict) else None,
+            deep_analysis=False,
+        )
+
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            UPDATE properties
+            SET ai_analysis = ?,
+                gallery_images = ?,
+                image_url = COALESCE(NULLIF(?, ''), image_url),
+                living_space = ?,
+                land_area = ?,
+                parcel_area = CASE WHEN ? > 0 AND (parcel_area IS NULL OR parcel_area <= 0) THEN ? ELSE parcel_area END,
+                year_built = COALESCE(?, year_built)
+            WHERE id = ?
+            """,
+            (
+                json.dumps(updated_report, ensure_ascii=False),
+                json.dumps(new_gallery or (prop.get("gallery_images") or []), ensure_ascii=False),
+                prop.get("image_url") or "",
+                float(prop.get("living_space") or 0.0),
+                float(prop.get("land_area") or 0.0),
+                float(prop.get("land_area") or 0.0),
+                float(prop.get("land_area") or 0.0),
+                prop.get("year_built"),
+                property_id,
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    return {
+        "success": True,
+        "property_id": property_id,
+        "zvg_gutachten": updated_report.get("zvg_gutachten"),
+        "zvg_bidding": updated_report.get("zvg_bidding"),
+        "photo_meta": photo_meta,
+        "gallery_images": new_gallery or (prop.get("gallery_images") or []),
+        "image_url": prop.get("image_url") or "",
+        "ai_audit": updated_report,
+        "cost_cents": 0.0,
+        "property_updates": {
+            "image_url": prop.get("image_url") or "",
+            "gallery_images": new_gallery or (prop.get("gallery_images") or []),
+            "living_space": float(prop.get("living_space") or 0.0),
+            "land_area": float(prop.get("land_area") or 0.0),
+            "year_built": prop.get("year_built"),
+        },
+    }
+
 
 @router.post("/{property_id}/check-availability")
 def check_property_availability(property_id: int):
@@ -1060,6 +1206,8 @@ def run_property_ai_audit(
 
             elif "zvg-portal.de" in portal_url.lower() and "zvg_id=" in portal_url.lower():
                 from app.scrapers.zvg import fetch_zvg_expose
+                from app.scrapers.zvg_pdf import fetch_and_extract_zvg_pdf_bundle
+
                 zvg_res = fetch_zvg_expose(portal_url)
                 if zvg_res.get("success"):
                     fetched_desc = zvg_res.get("description", "")
@@ -1067,12 +1215,36 @@ def run_property_ai_audit(
                     if fetched_desc:
                         description = fetched_desc
                         prop["description"] = description
+
+                    pdf_bundle = fetch_and_extract_zvg_pdf_bundle(portal_url, extract_images=True, force_refresh=force_refresh)
+                    if pdf_bundle.get("success"):
+                        fetched_details["zvg_pdf"] = pdf_bundle
+                        pdf_gallery = list(pdf_bundle.get("gallery_images") or [])
+                        pdf_meta = list(pdf_bundle.get("photo_meta") or [])
+                        if pdf_gallery:
+                            prop["gallery_images"] = json.dumps(pdf_gallery, ensure_ascii=False)
+                            first_photo = next((m["url"] for m in pdf_meta if m.get("kind") == "photo"), None) or pdf_gallery[0]
+                            cur_img = str(prop.get("image_url") or "").strip()
+                            if first_photo and (not cur_img or "unsplash" in cur_img or len(cur_img) < 15):
+                                prop["image_url"] = first_photo
+                        if pdf_bundle.get("wohnflaeche_pdf") and float(zvg_res.get("living_space") or 0) <= 0:
+                            zvg_res["living_space"] = float(pdf_bundle["wohnflaeche_pdf"])
+                        if pdf_bundle.get("grundstuecksflaeche_pdf") and float(zvg_res.get("land_area") or 0) <= 0:
+                            zvg_res["land_area"] = float(pdf_bundle["grundstuecksflaeche_pdf"])
+                        if pdf_bundle.get("baujahr_pdf") and not zvg_res.get("year_built"):
+                            zvg_res["year_built"] = int(pdf_bundle["baujahr_pdf"])
+
                     upd_fields = [
                         "description = ?", "is_online = 1", "availability_status = 'online'",
                         "status_message = 'Offizielles Justizportal ZVG online'",
                         "is_foreclosure = 1", "commission_percent = 0.0", "last_checked_at = ?"
                     ]
                     upd_vals = [description, now_str]
+                    if fetched_details.get("zvg_pdf") and fetched_details["zvg_pdf"].get("gallery_images"):
+                        upd_fields.append("gallery_images = ?")
+                        upd_vals.append(prop["gallery_images"])
+                        upd_fields.append("image_url = COALESCE(NULLIF(?, ''), image_url)")
+                        upd_vals.append(prop.get("image_url") or "")
                     if zvg_res.get("price", 0) > 0:
                         upd_fields.append("purchase_price = ?")
                         upd_vals.append(float(zvg_res["price"]))
@@ -1081,12 +1253,18 @@ def run_property_ai_audit(
                         upd_fields.append("living_space = ?")
                         upd_vals.append(float(zvg_res["living_space"]))
                         prop["living_space"] = float(zvg_res["living_space"])
+                    if zvg_res.get("land_area", 0) > 0 and float(prop.get("land_area") or 0) <= 0:
+                        upd_fields.append("land_area = ?")
+                        upd_vals.append(float(zvg_res["land_area"]))
+                        prop["land_area"] = float(zvg_res["land_area"])
                     if zvg_res.get("rooms", 0) > 0 and prop.get("rooms", 0) <= 0:
                         upd_fields.append("rooms = ?")
                         upd_vals.append(float(zvg_res["rooms"]))
                         prop["rooms"] = float(zvg_res["rooms"])
                     if zvg_res.get("year_built"):
                         fetched_details["year_built"] = zvg_res["year_built"]
+                        if not prop.get("year_built"):
+                            prop["year_built"] = int(zvg_res["year_built"])
                     if zvg_res.get("title") and (is_synthetic_or_truncated_title(prop.get("title")) or is_card_stub or force_refresh):
                         upd_fields.append("title = ?")
                         upd_vals.append(zvg_res["title"])
@@ -1232,12 +1410,16 @@ def run_property_ai_audit(
             "property_updates": {}
         }
 
-    # Stufe 1: Reine Text- & Zahlen-Due-Diligence (Fast-Tier für Standard-Inserate, Deep-Tier bei Re-Analyse oder komplexen Objekten)
-    from app.llm_utils import is_complex_listing_text
-    use_deep_text = bool(force_refresh or is_complex_listing_text(prop.get("title", ""), desc_clean))
+    # Stufe 1: Reine Text- & Zahlen-Due-Diligence (Fast-Tier für ZVG-Erstprüfung / Standard-Inserate zur Kostenersparnis)
+    from app.llm_utils import estimate_llm_cost, is_complex_listing_text
+    has_zvg_pdf = bool(isinstance(fetched_details.get("zvg_pdf"), dict) and fetched_details["zvg_pdf"].get("success"))
+    desc_for_ai = desc_clean
+    if has_zvg_pdf and fetched_details["zvg_pdf"].get("digest_text"):
+        desc_for_ai = f"{desc_clean}\n\n--- AUSZUG AUS DEM AMTSGERICHTLICHEN GUTACHTEN-PDF ---\n{fetched_details['zvg_pdf']['digest_text']}"
+    use_deep_text = bool(force_refresh) if has_zvg_pdf else bool(force_refresh or is_complex_listing_text(prop.get("title", ""), desc_clean))
     report = generate_ai_due_diligence_report(
         prop,
-        desc_clean,
+        desc_for_ai,
         details=fetched_details,
         api_key=api_key,
         image_analysis=img_report,
@@ -1312,6 +1494,40 @@ def run_property_ai_audit(
             report["capex"]["visual_capex"] = img_report["total_visual_capex"]
             report["capex"]["visual_items"] = img_report["visual_capex_items"]
         sanitize_image_report_tags(img_report)
+
+        # Combine Text + Vision token usage and estimate total Audit Cent cost
+        from app.ai_analyst import _infer_model_from_provider_label
+        t_tu = report.get("token_usage") or {}
+        v_tu = img_report.get("token_usage") or {}
+        t_cost = estimate_llm_cost(
+            _infer_model_from_provider_label(report.get("ai_provider", "")),
+            int(t_tu.get("prompt_tokens") or 0),
+            int(t_tu.get("candidates_tokens") or 0),
+        )
+        v_cost = estimate_llm_cost(
+            _infer_model_from_provider_label(img_report.get("ai_provider", "")),
+            int(v_tu.get("prompt_tokens") or 0),
+            int(v_tu.get("candidates_tokens") or 0),
+        )
+        tot_cents = round(float(t_cost.get("cents") or 0.0) + float(v_cost.get("cents") or 0.0), 4)
+        tot_eur = round(float(t_cost.get("eur") or 0.0) + float(v_cost.get("eur") or 0.0), 6)
+        tot_usd = round(float(t_cost.get("usd") or 0.0) + float(v_cost.get("usd") or 0.0), 6)
+        tot_p = int(t_tu.get("prompt_tokens") or 0) + int(v_tu.get("prompt_tokens") or 0)
+        tot_c = int(t_tu.get("candidates_tokens") or 0) + int(v_tu.get("candidates_tokens") or 0)
+        if tot_p == 0 and tot_c == 0:
+            fmt_c = "0,00 ct"
+        elif tot_cents < 0.01:
+            fmt_c = "< 0,01 ct"
+        else:
+            fmt_c = f"~{tot_cents:.2f}".replace(".", ",") + " ct"
+        report["cost_estimate"] = {
+            "usd": tot_usd,
+            "eur": tot_eur,
+            "cents": tot_cents,
+            "formatted_cents": fmt_c,
+            "total_tokens": tot_p + tot_c,
+            "is_estimated": True,
+        }
     else:
         report["image_analysis"] = None
 
@@ -1408,6 +1624,7 @@ def run_property_ai_audit(
 
     img_json = json.dumps(img_report, ensure_ascii=False) if img_report else existing_img_json
     gallery_json = prop.get("gallery_images")
+    cur_img_url = str(prop.get("image_url") or "")
 
     # Synchronize all verified insights, metadata, geo coordinates and metrics back into DB
     prop_price_val = float(prop.get("purchase_price", 0.0))
@@ -1417,6 +1634,7 @@ def run_property_ai_audit(
         SET ai_analysis = ?,
             image_analysis = ?,
             gallery_images = ?,
+            image_url = COALESCE(NULLIF(?, ''), image_url),
             purchase_price = ?,
             current_rent = ?,
             expected_rent = ?,
@@ -1444,6 +1662,7 @@ def run_property_ai_audit(
         json.dumps(report, ensure_ascii=False),
         img_json,
         gallery_json,
+        cur_img_url,
         prop_price_val,
         cur_rent_val,
         exp_rent_val,
@@ -1508,7 +1727,9 @@ def run_property_ai_audit(
             "parcel_id": new_parcel_id,
             "market_value": new_market_value,
             "market_value_per_sqm": new_market_value_sqm,
-            "market_deviation_percent": new_market_dev
+            "market_deviation_percent": new_market_dev,
+            "image_url": cur_img_url,
+            "gallery_images": json.loads(gallery_json) if isinstance(gallery_json, str) else (gallery_json or []),
         }
     }
 

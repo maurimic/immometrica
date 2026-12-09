@@ -9,7 +9,7 @@ Projektpfad: `C:\Users\User\.gemini\antigravity\scratch\immometrica-clone`
 
 Entwicklung einer autarken, professionellen Immobilien-Investoren-Plattform (**ImmoMetrica Pro Clean-Room Clone**) zur datengestützten Akquise und automatisierten Due-Diligence von Anlageimmobilien:
 
-* **Aggregierte Metasuche über 40+ Portale:** Bündelung von Inseraten privater und gewerblicher Marktplätze (Kleinanzeigen, ImmoScout24, Immowelt) sowie ZVG-Versteigerungen.
+* **Aggregierte Suche über 3–4 Portale:** Bündelung von Inseraten aus **Kleinanzeigen**, **ImmoScout24**, **ZVG-Portal** (Zwangsversteigerungen inkl. Gutachten-PDF) sowie optional **Immowelt** (bei aktivem ScraperAPI/Proxy-Kontingent).
 * **Sprengnetter-Marktwertprüfung & Mietpotenzial:** Sofortige Gegenüberstellung von Angebotspreisen mit realen Gutachterausschuss-Daten (Unter-Marktwert-Indikator) sowie Soll- vs. Ist-Mietspiegel.
 * **DEKRA-zertifizierte KI-Bild- & Bauteilanalyse:** Multimodale Prüfung aller Exposé-Fotos mit Gemini Vision zur Erkennung von Mängeln, Sanierungsstau und BKI-gestützter CaPEx-Kalkulation (DIN 276) inkl. Bildbelegen.
 * **Steuer- & AfA-Hebel (§ 7 Abs. 4 EStG):** Dynamische Berechnung von Cashflow vor/nach Steuern, Restnutzungsdauer-Effekten und 15-%-Grenze bei Sanierungen.

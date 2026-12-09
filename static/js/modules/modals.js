@@ -80,6 +80,16 @@ window.immoModalsModule = {
   aiFollowupError: '',
   isCopyingDossier: false,
 
+  // ZVG Gutachten-PDF & Maximalgebot State
+  zvgCustomBid: 0,
+  zvgTargetYield: 7.5,
+  zvgAssumedRights: 0,
+  zvgBiddingCalc: null,
+  isExtractingZvgPdf: false,
+  isUpdatingZvgBid: false,
+  zvgExtractError: '',
+  _zvgBidTimer: null,
+
   async openApiKeyModal(pendingPropId = null) {
     this.pendingPropertyIdForAnalysis = pendingPropId;
     this.apiKeyFeedback = null;
@@ -1024,5 +1034,214 @@ E-Mail: ${this.offerData.buyerEmail}`;
       resultHtml = resultHtml.replace(`__CODE_BLOCK_${idx}__`, html);
     });
     return resultHtml;
+  },
+
+  isZvgProperty(prop) {
+    if (!prop) return false;
+    const url = String(prop.portal_url || '').toLowerCase();
+    return Boolean(prop.is_foreclosure || url.includes('zvg-portal.de') || url.includes('/api/properties/zvg-view'));
+  },
+
+  initZvgBiddingFromProperty(prop) {
+    if (this._zvgBidTimer) {
+      clearTimeout(this._zvgBidTimer);
+      this._zvgBidTimer = null;
+    }
+    this.zvgExtractError = '';
+    this.isExtractingZvgPdf = false;
+    this.isUpdatingZvgBid = false;
+
+    if (!this.isZvgProperty(prop)) {
+      this.zvgBiddingCalc = null;
+      this.zvgCustomBid = 0;
+      this.zvgAssumedRights = 0;
+      this.zvgTargetYield = 7.5;
+      return;
+    }
+
+    const existing = prop.ai_analysis?.zvg_bidding || null;
+    const zvgPdf = prop.ai_analysis?.zvg_gutachten || {};
+    this.zvgBiddingCalc = existing;
+    this.zvgTargetYield = Number(existing?.target_yield_percent || 7.5);
+    this.zvgAssumedRights = Number(existing?.assumed_rights_value || 0);
+    const initialBid = Number(
+      existing?.evaluated_bid?.bid ||
+      existing?.max_bid_recommended ||
+      prop.purchase_price ||
+      zvgPdf.verkehrswert_pdf ||
+      prop.market_value ||
+      0
+    );
+    this.zvgCustomBid = initialBid > 0 ? Math.round(initialBid) : 0;
+
+    if (!existing && Number(prop.market_value || prop.purchase_price || 0) > 0) {
+      this.recalculateZvgBidding(true);
+    }
+  },
+
+  async extractZvgPdf(prop, forceRefresh = false) {
+    if (!prop || !prop.id) return;
+    this.isExtractingZvgPdf = true;
+    this.zvgExtractError = '';
+    try {
+      const res = this.handleAuthResponse(await fetch(`/api/properties/${prop.id}/zvg-extract`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ force_refresh: Boolean(forceRefresh) })
+      }));
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.detail || `Gutachten-PDF konnte nicht ausgelesen werden (${res.status})`);
+      }
+
+      if (data.ai_audit) {
+        prop.ai_analysis = data.ai_audit;
+      }
+      if (data.property_updates) {
+        Object.assign(prop, data.property_updates);
+      } else {
+        if (Array.isArray(data.gallery_images) && data.gallery_images.length > 0) {
+          prop.gallery_images = data.gallery_images;
+        }
+        if (data.image_url) {
+          prop.image_url = data.image_url;
+        }
+      }
+
+      if (this.selectedProperty && this.selectedProperty.id === prop.id) {
+        if (data.ai_audit) {
+          this.selectedProperty.ai_analysis = data.ai_audit;
+        }
+        if (data.property_updates) {
+          Object.assign(this.selectedProperty, data.property_updates);
+        }
+      }
+
+      const idx = this.properties.findIndex(p => p.id === prop.id);
+      if (idx !== -1) {
+        if (data.ai_audit) {
+          this.properties[idx].ai_analysis = data.ai_audit;
+        }
+        if (data.property_updates) {
+          Object.assign(this.properties[idx], data.property_updates);
+        }
+      }
+
+      const nextBidding = data.zvg_bidding || data.ai_audit?.zvg_bidding || null;
+      if (nextBidding) {
+        this.zvgBiddingCalc = nextBidding;
+        this.zvgTargetYield = Number(nextBidding.target_yield_percent || this.zvgTargetYield || 7.5);
+        this.zvgAssumedRights = Number(nextBidding.assumed_rights_value || this.zvgAssumedRights || 0);
+        const recBid = Number(nextBidding.evaluated_bid?.bid || nextBidding.max_bid_recommended || 0);
+        if (recBid > 0) {
+          this.zvgCustomBid = Math.round(recBid);
+        }
+      } else {
+        await this.recalculateZvgBidding(true);
+      }
+    } catch (err) {
+      console.error('ZVG PDF extraction failed:', err);
+      this.zvgExtractError = err.message || 'Unbekannter Fehler bei der ZVG-PDF-Extraktion';
+    } finally {
+      this.isExtractingZvgPdf = false;
+      setTimeout(() => { if (window.lucide) lucide.createIcons(); }, 60);
+    }
+  },
+
+  scheduleZvgBiddingRecalc() {
+    if (this._zvgBidTimer) clearTimeout(this._zvgBidTimer);
+    this._zvgBidTimer = setTimeout(() => {
+      this.recalculateZvgBidding(true);
+    }, 150);
+  },
+
+  async recalculateZvgBidding(immediate = false) {
+    if (!immediate) {
+      this.scheduleZvgBiddingRecalc();
+      return;
+    }
+    const prop = this.selectedProperty;
+    if (!prop || !this.isZvgProperty(prop)) return;
+    const zvgPdf = prop.ai_analysis?.zvg_gutachten || {};
+    const vw = Number(zvgPdf.verkehrswert_pdf || prop.market_value || prop.purchase_price || 0);
+    if (vw <= 0) return;
+
+    this.isUpdatingZvgBid = true;
+    try {
+      const monthlyRent = Number(
+        zvgPdf.gutachter_miete_monat ||
+        prop.expected_rent ||
+        prop.current_rent ||
+        prop.ai_analysis?.metrics?.expected_monthly_rent ||
+        prop.ai_analysis?.metrics?.current_monthly_rent ||
+        0
+      );
+      const capex = Number(
+        prop.image_analysis?.total_visual_capex ||
+        prop.ai_analysis?.capex?.total_capex ||
+        0
+      );
+      const res = this.handleAuthResponse(await fetch('/api/calculator/zvg-bidding', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          verkehrswert: vw,
+          monthly_rent: monthlyRent,
+          capex_costs: capex,
+          market_value: vw,
+          assumed_rights_value: Number(this.zvgAssumedRights || 0),
+          target_yield_percent: Number(this.zvgTargetYield || 7.5),
+          no_interior_inspection: (zvgPdf.innenbesichtigung || '') === 'NONE',
+          is_liquidation: Boolean(zvgPdf.is_liquidation),
+          bodenwert: Number(zvgPdf.bodenwert || 0),
+          state: prop.state || '',
+          postal_code: prop.postal_code || '',
+          city: prop.city || '',
+          interest_rate: Number(prop.ai_analysis?.metrics?.applied_interest_rate || this.liveRates?.default_nominal_rate || 3.8),
+          additional_costs_monthly: Number(prop.ai_analysis?.metrics?.additional_costs || 50),
+          custom_bid: Number(this.zvgCustomBid || 0)
+        })
+      }));
+      const data = await res.json().catch(() => null);
+      if (res.ok && data) {
+        this.zvgBiddingCalc = data;
+        if (!this.zvgCustomBid && data.evaluated_bid?.bid) {
+          this.zvgCustomBid = Math.round(Number(data.evaluated_bid.bid));
+        }
+        if (prop.ai_analysis) {
+          prop.ai_analysis.zvg_bidding = data;
+        }
+      }
+    } catch (err) {
+      console.error('ZVG bidding recalc failed:', err);
+    } finally {
+      this.isUpdatingZvgBid = false;
+    }
+  },
+
+  formatZvgZoneLabel(zone) {
+    switch (zone) {
+      case 'SECOND_AUCTION_ONLY':
+        return 'Nur 2. Termin (< 50 %)';
+      case 'CORRIDOR_50_70':
+        return '50 %–70 % Korridor';
+      case 'FIRST_AUCTION_VIABLE':
+        return '1. Termin machbar (≥ 70 %)';
+      default:
+        return 'Richtwert aktiv';
+    }
+  },
+
+  formatZvgZoneClass(zone) {
+    switch (zone) {
+      case 'SECOND_AUCTION_ONLY':
+        return 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300 border-amber-200 dark:border-amber-700';
+      case 'CORRIDOR_50_70':
+        return 'bg-indigo-100 text-indigo-800 dark:bg-indigo-900/40 dark:text-indigo-300 border-indigo-200 dark:border-indigo-700';
+      case 'FIRST_AUCTION_VIABLE':
+        return 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300 border-emerald-200 dark:border-emerald-700';
+      default:
+        return 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300 border-slate-200 dark:border-slate-700';
+    }
   }
 };

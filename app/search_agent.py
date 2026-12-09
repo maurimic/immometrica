@@ -122,7 +122,6 @@ def get_oneprovider_token_rates(model_or_provider_str: str) -> Tuple[float, floa
     - gemini-3.8-flash ($0.75 / $3.75): ~0,69 EUR Input / 3,45 EUR Output
     - gpt-6.1-terra ($1.00 / $5.00): ~0,92 EUR Input / 4,60 EUR Output
     - gemini-4-hydrogen ($1.50 / $7.50): ~1,38 EUR Input / 6,90 EUR Output
-    - claude-sonnet-5-5 ($2.00 / $10.00): ~1,84 EUR Input / 9,20 EUR Output
     """
     s = str(model_or_provider_str or "").lower()
     if "qwen3.8-max" in s:
