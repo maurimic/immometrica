@@ -118,7 +118,9 @@
                   <div class="flex items-center gap-2">
                     <span class="text-[10px] text-slate-500 dark:text-slate-400" x-text="`Stand: ${liveRates.as_of_date || 'Tagesaktuell'} (${liveRates.source_name || 'Dr. Klein'})`"></span>
                     <button type="button" @click="fetchLiveMortgageRates(true)" class="p-1 text-sky-600 dark:text-sky-400 hover:text-sky-800 hover:bg-sky-100 dark:hover:bg-sky-900/60 rounded cursor-pointer" title="Zinsen jetzt live online aktualisieren">
-                      <i data-lucide="refresh-cw" class="w-3 h-3" :class="liveRates.loading ? 'animate-spin' : ''"></i>
+                      <span class="inline-flex items-center justify-center shrink-0" :class="liveRates.loading ? 'animate-spin' : ''">
+                        <i data-lucide="refresh-cw" class="w-3 h-3"></i>
+                      </span>
                     </button>
                   </div>
                 </div>

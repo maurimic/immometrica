@@ -20,7 +20,7 @@ window.immoMapModule = {
   // Map initialization (OpenFreeMap + MapLibre GL)
   initMap() {
     setTimeout(() => {
-      if (window.lucide) window.lucide.createIcons();
+      if (window.refreshLucideIcons) window.refreshLucideIcons();
     }, 100);
     const targetStyle = this.getMapStyle();
 

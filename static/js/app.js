@@ -220,8 +220,8 @@ document.addEventListener('alpine:init', () => {
             await this.loadAlertsData();
           }
         }
-        setTimeout(() => { if (window.lucide) window.lucide.createIcons(); }, 50);
-        setTimeout(() => { if (window.lucide) window.lucide.createIcons(); }, 200);
+        setTimeout(() => { if (window.refreshLucideIcons) window.refreshLucideIcons(); }, 50);
+        setTimeout(() => { if (window.refreshLucideIcons) window.refreshLucideIcons(); }, 200);
         if (val === 'map' && this.mapInstance) {
           this.updateMapMarkers();
         }
@@ -330,7 +330,7 @@ document.addEventListener('alpine:init', () => {
         if (this.activeTab === 'map' && this.mapInstance) {
           this.updateMapMarkers();
         }
-        setTimeout(() => { if (window.lucide) lucide.createIcons(); }, 50);
+        setTimeout(() => { if (window.refreshLucideIcons) window.refreshLucideIcons(); }, 50);
       } catch (err) {
         if (err && err.name === 'AbortError') return;
         console.error('Failed to load properties:', err);
@@ -352,7 +352,7 @@ document.addEventListener('alpine:init', () => {
         }, 5000)
       };
       this.$nextTick(() => {
-        if (window.lucide) window.lucide.createIcons();
+        if (window.refreshLucideIcons) window.refreshLucideIcons();
       });
     },
 
@@ -364,7 +364,7 @@ document.addEventListener('alpine:init', () => {
           this.portalHealth = data;
           this.portalAlert = data.alert && data.alert.active ? data.alert : null;
           this.$nextTick(() => {
-            if (window.lucide) window.lucide.createIcons();
+            if (window.refreshLucideIcons) window.refreshLucideIcons();
           });
         }
       } catch (e) {
@@ -444,7 +444,7 @@ document.addEventListener('alpine:init', () => {
       if (targetCity !== null && String(targetCity).trim() === '') {
         this.scrapeStatusMsg = '';
         this.showScrapeModal = true;
-        this.$nextTick(() => { if (window.lucide) lucide.createIcons(); });
+        this.$nextTick(() => { if (window.refreshLucideIcons) window.refreshLucideIcons(); });
         return;
       }
       const cityToScrape = (targetCity || this.scrapeCity || this.filters.q || 'Dortmund').trim();
@@ -608,7 +608,7 @@ document.addEventListener('alpine:init', () => {
         this.applyTheme('system');
       }
       this.$nextTick(() => {
-        if (window.lucide) window.lucide.createIcons();
+        if (window.refreshLucideIcons) window.refreshLucideIcons();
       });
     },
 
@@ -659,7 +659,7 @@ document.addEventListener('alpine:init', () => {
         if (Array.isArray(data)) {
           this.boardStages = data;
         }
-        setTimeout(() => { if (window.lucide) lucide.createIcons(); }, 50);
+        setTimeout(() => { if (window.refreshLucideIcons) window.refreshLucideIcons(); }, 50);
       } catch (err) {
         console.error('Failed to load dealboard:', err);
       }
@@ -685,7 +685,7 @@ document.addEventListener('alpine:init', () => {
         this.showToast('Verfügbarkeitsprüfung fehlgeschlagen: ' + err.message, 'error');
       } finally {
         property.checking = false;
-        setTimeout(() => { if (window.lucide) lucide.createIcons(); }, 50);
+        setTimeout(() => { if (window.refreshLucideIcons) window.refreshLucideIcons(); }, 50);
       }
     },
 
@@ -712,7 +712,7 @@ document.addEventListener('alpine:init', () => {
         const data = await res.json().catch(() => ({}));
         if (!res.ok || data.is_favorite === undefined) throw new Error(data.detail || 'Favorit konnte nicht geändert werden');
         property.is_favorite = data.is_favorite;
-        setTimeout(() => { if (window.lucide) lucide.createIcons(); }, 50);
+        setTimeout(() => { if (window.refreshLucideIcons) window.refreshLucideIcons(); }, 50);
       } catch (err) {
         console.error('Error toggling favorite:', err);
       }
@@ -757,7 +757,7 @@ document.addEventListener('alpine:init', () => {
         this.syncUrl(updateHistory);
 
         setTimeout(() => {
-          if (window.lucide) lucide.createIcons();
+          if (window.refreshLucideIcons) window.refreshLucideIcons();
           if (view === 'audit') {
             this.scrollToSection('ki-audit-section', false);
           } else if (view === 'gallery') {
@@ -1023,7 +1023,7 @@ document.addEventListener('alpine:init', () => {
         console.error('Error running AI audit:', err);
       } finally {
         this.isAuditing = false;
-        setTimeout(() => lucide.createIcons(), 50);
+        setTimeout(() => { if (window.refreshLucideIcons) window.refreshLucideIcons(); }, 50);
       }
     },
 
@@ -1048,7 +1048,7 @@ document.addEventListener('alpine:init', () => {
         this.showToast('Fehler beim Aktualisieren: ' + err.message, 'error');
       } finally {
         this.isAuditing = false;
-        setTimeout(() => lucide.createIcons(), 50);
+        setTimeout(() => { if (window.refreshLucideIcons) window.refreshLucideIcons(); }, 50);
       }
     },
 
@@ -1164,7 +1164,7 @@ document.addEventListener('alpine:init', () => {
         }
       } finally {
         this.isAnalyzingImages = false;
-        setTimeout(() => lucide.createIcons(), 50);
+        setTimeout(() => { if (window.refreshLucideIcons) window.refreshLucideIcons(); }, 50);
       }
     },
 
@@ -1318,7 +1318,7 @@ document.addEventListener('alpine:init', () => {
         this.showToast('Fehler: ' + err.message, 'error');
       } finally {
         this.mcpRegenerating = false;
-        setTimeout(() => { if (window.lucide) lucide.createIcons(); }, 50);
+        setTimeout(() => { if (window.refreshLucideIcons) window.refreshLucideIcons(); }, 50);
       }
     },
 

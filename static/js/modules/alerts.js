@@ -99,7 +99,7 @@ window.immoAlertsModule = {
     };
     this.searchProfileModalOpen = true;
     setTimeout(() => {
-      if (window.lucide) window.lucide.createIcons();
+      if (window.refreshLucideIcons) window.refreshLucideIcons();
     }, 50);
   },
 
@@ -124,7 +124,7 @@ window.immoAlertsModule = {
     };
     this.searchProfileModalOpen = true;
     setTimeout(() => {
-      if (window.lucide) window.lucide.createIcons();
+      if (window.refreshLucideIcons) window.refreshLucideIcons();
     }, 50);
   },
 
@@ -180,7 +180,7 @@ window.immoAlertsModule = {
       this.searchProfileModalOpen = false;
       await this.loadAlertsData();
       setTimeout(() => {
-        if (window.lucide) window.lucide.createIcons();
+        if (window.refreshLucideIcons) window.refreshLucideIcons();
       }, 50);
     } catch (e) {
       alert('Fehler beim Speichern des Suchprofils: ' + e.message);
@@ -214,7 +214,7 @@ window.immoAlertsModule = {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       await this.loadAlertsData();
       setTimeout(() => {
-        if (window.lucide) window.lucide.createIcons();
+        if (window.refreshLucideIcons) window.refreshLucideIcons();
       }, 50);
     } catch (e) {
       alert('Fehler beim Löschen des Profils: ' + e.message);
@@ -248,7 +248,7 @@ window.immoAlertsModule = {
         await this.refreshOneProviderBalance();
       }
       setTimeout(() => {
-        if (window.lucide) window.lucide.createIcons();
+        if (window.refreshLucideIcons) window.refreshLucideIcons();
       }, 50);
       if (data.success) {
         alert(`✅ Suchlauf abgeschlossen: ${data.message}`);
@@ -411,7 +411,7 @@ window.immoAlertsModule = {
     } finally {
       this.telegramTesting = false;
       this.$nextTick(() => {
-        if (window.lucide) window.lucide.createIcons();
+        if (window.refreshLucideIcons) window.refreshLucideIcons();
       });
     }
   },
@@ -486,7 +486,7 @@ window.immoAlertsModule = {
       if (res.ok) {
         this.alertFeed = (this.alertFeed || []).filter(a => a.id !== alertId);
         setTimeout(() => {
-          if (window.lucide) window.lucide.createIcons();
+          if (window.refreshLucideIcons) window.refreshLucideIcons();
         }, 50);
       } else {
         alert('Fehler beim Löschen des Alert-Eintrags: ' + (data.detail || res.statusText));
@@ -526,7 +526,7 @@ window.immoAlertsModule = {
           this.alertFeed = [];
         }
         setTimeout(() => {
-          if (window.lucide) window.lucide.createIcons();
+          if (window.refreshLucideIcons) window.refreshLucideIcons();
         }, 50);
       } else {
         alert('Fehler beim Leeren des Feeds: ' + (data.detail || res.statusText));

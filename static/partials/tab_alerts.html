@@ -34,7 +34,9 @@
           <!-- Controls -->
           <div class="flex flex-wrap items-center gap-3 shrink-0">
             <button @click="runSearchProfiles()" :disabled="scanningProfiles" class="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl font-bold text-sm bg-rose-600 hover:bg-rose-500 text-white shadow-lg shadow-rose-600/30 transition-all cursor-pointer">
-              <i data-lucide="refresh-cw" class="w-4 h-4" :class="scanningProfiles ? 'animate-spin' : ''"></i>
+              <span class="inline-flex items-center justify-center shrink-0" :class="scanningProfiles ? 'animate-spin' : ''">
+                <i data-lucide="refresh-cw" class="w-4 h-4"></i>
+              </span>
               <span x-text="scanningProfiles ? 'Scanne Portale...' : 'Jetzt alle Profile scannen'"></span>
             </button>
             <button @click="openNewProfileModal()" class="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl font-semibold text-sm bg-white/10 hover:bg-white/20 text-white border border-white/20 transition-all cursor-pointer">
@@ -278,7 +280,9 @@
               <!-- Buttons -->
               <div class="flex flex-wrap items-center gap-2.5 sm:gap-3 pt-2">
                 <button @click="testTelegramConnection()" :disabled="telegramTesting" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg font-semibold text-xs bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 transition-colors cursor-pointer">
-                  <i data-lucide="send" class="w-3.5 h-3.5" :class="telegramTesting ? 'animate-spin' : ''"></i>
+                  <span class="inline-flex items-center justify-center shrink-0" :class="telegramTesting ? 'animate-spin' : ''">
+                    <i data-lucide="send" class="w-3.5 h-3.5"></i>
+                  </span>
                   <span x-text="telegramTesting ? 'Sende Test...' : 'Verbindung testen'"></span>
                 </button>
                 <button @click="saveAlertSettingsForm()" :disabled="savingAlertSettings" class="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg font-bold text-xs bg-sky-600 hover:bg-sky-500 text-white shadow-sm transition-colors cursor-pointer">

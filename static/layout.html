@@ -60,18 +60,39 @@
   </script>
   <!-- Lucide Icons -->
   <script src="https://unpkg.com/lucide@latest"></script>
+  <script>
+    window.refreshLucideIcons = function (root) {
+      if (!window.lucide) return;
+      const scope = root && typeof root.querySelectorAll === 'function' ? root : document;
+      // Bereits gerenderte SVGs ohne dynamisches :data-lucide aus dem Scan nehmen,
+      // damit Alpine-:class-Zustände (z. B. animate-spin) beim Nachrendern neuer Icons erhalten bleiben.
+      const markRendered = () => {
+        scope.querySelectorAll('svg[data-lucide]').forEach((svg) => {
+          if (svg.hasAttribute(':data-lucide') || svg.hasAttribute('x-bind:data-lucide')) return;
+          const name = svg.getAttribute('data-lucide');
+          if (name) svg.setAttribute('data-lucide-rendered', name);
+          svg.removeAttribute('data-lucide');
+        });
+      };
+      markRendered();
+      if (scope.querySelector('[data-lucide], [icon-name]')) {
+        window.lucide.createIcons({ root: scope });
+        markRendered();
+      }
+    };
+  </script>
   <!-- MapLibre GL for OpenFreeMap -->
   <link href="https://unpkg.com/maplibre-gl@3.6.2/dist/maplibre-gl.css" rel="stylesheet" />
   <script src="https://unpkg.com/maplibre-gl@3.6.2/dist/maplibre-gl.js"></script>
   <!-- Custom CSS -->
   <link rel="stylesheet" href="/static/css/style.css?v=2.4">
   <!-- Sub-modules for immoApp -->
-  <script src="/static/js/modules/map.js?v=2.4"></script>
-  <script src="/static/js/modules/calculator.js?v=2.4"></script>
-  <script src="/static/js/modules/alerts.js?v=2.5"></script>
-  <script src="/static/js/modules/modals.js?v=2.4"></script>
+  <script src="/static/js/modules/map.js?v=2.6"></script>
+  <script src="/static/js/modules/calculator.js?v=2.6"></script>
+  <script src="/static/js/modules/alerts.js?v=2.6"></script>
+  <script src="/static/js/modules/modals.js?v=2.6"></script>
   <!-- Alpine.js Core & Plugins -->
-  <script defer src="/static/js/app.js?v=2.4"></script>
+  <script defer src="/static/js/app.js?v=2.6"></script>
   <script defer src="https://unpkg.com/alpinejs@3.13.5/dist/cdn.min.js"></script>
 </head>
 <body class="bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-100 antialiased min-h-screen flex flex-col transition-colors duration-200" x-data="immoApp">
@@ -190,7 +211,9 @@
             class="flex flex-col items-center justify-center py-1 px-3 rounded-xl transition-all cursor-pointer"
             :class="activeTab === 'alerts' ? 'text-rose-600 dark:text-rose-400 font-bold' : 'text-slate-500 dark:text-slate-400 font-medium'">
       <div class="relative">
-        <i data-lucide="radio" class="w-5 h-5" :class="activeTab === 'alerts' ? 'text-rose-600 dark:text-rose-400' : 'text-slate-500'"></i>
+        <span class="inline-flex items-center justify-center shrink-0" :class="activeTab === 'alerts' ? 'text-rose-600 dark:text-rose-400' : 'text-slate-500'">
+          <i data-lucide="radio" class="w-5 h-5"></i>
+        </span>
         <template x-if="alertFeed.length > 0">
           <span class="absolute -top-1 -right-2 px-1 text-[9px] font-bold rounded-full bg-rose-600 text-white leading-tight" x-text="alertFeed.length > 9 ? '9+' : alertFeed.length"></span>
         </template>
@@ -210,10 +233,10 @@
   <script>
     // Initialize Lucide icons on load and dynamic changes
     document.addEventListener('DOMContentLoaded', () => {
-      lucide.createIcons();
+      if (window.refreshLucideIcons) window.refreshLucideIcons();
     });
     document.addEventListener('alpine:initialized', () => {
-      setTimeout(() => lucide.createIcons(), 100);
+      setTimeout(() => { if (window.refreshLucideIcons) window.refreshLucideIcons(); }, 100);
     });
   </script>
 

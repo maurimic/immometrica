@@ -101,7 +101,7 @@ window.immoModalsModule = {
       this.refreshOneProviderBalance();
     }
     setTimeout(() => {
-      if (window.lucide) lucide.createIcons();
+      if (window.refreshLucideIcons) window.refreshLucideIcons();
     }, 100);
   },
 
@@ -157,7 +157,7 @@ window.immoModalsModule = {
         console.debug('Failed to set active provider:', err);
       }
     }
-    setTimeout(() => { if (window.lucide) lucide.createIcons(); }, 50);
+    setTimeout(() => { if (window.refreshLucideIcons) window.refreshLucideIcons(); }, 50);
   },
 
   async refreshOneProviderBalance() {
@@ -175,7 +175,7 @@ window.immoModalsModule = {
       console.debug('Failed to refresh OneProvider balance:', e);
     } finally {
       this.refreshingBalance = false;
-      setTimeout(() => { if (window.lucide) lucide.createIcons(); }, 50);
+      setTimeout(() => { if (window.refreshLucideIcons) window.refreshLucideIcons(); }, 50);
     }
   },
 
@@ -246,7 +246,7 @@ window.immoModalsModule = {
       this.apiKeyFeedback = { type: 'error', text: 'Netzwerkfehler: ' + err.message };
     } finally {
       this.apiKeySaving = false;
-      setTimeout(() => { if (window.lucide) lucide.createIcons(); }, 50);
+      setTimeout(() => { if (window.refreshLucideIcons) window.refreshLucideIcons(); }, 50);
     }
   },
 
@@ -276,7 +276,7 @@ window.immoModalsModule = {
     } catch (e) {
       console.debug('Failed to remove API key:', e);
     }
-    setTimeout(() => { if (window.lucide) lucide.createIcons(); }, 50);
+    setTimeout(() => { if (window.refreshLucideIcons) window.refreshLucideIcons(); }, 50);
   },
 
   async removeApiKey() {
@@ -370,7 +370,7 @@ window.immoModalsModule = {
     this.lightboxIndex = Math.max(0, Math.min(Number(index) || 0, this.lightboxPhotos.length - 1));
     this.lightboxOpen = true;
     setTimeout(() => {
-      if (window.lucide) window.lucide.createIcons();
+      if (window.refreshLucideIcons) window.refreshLucideIcons();
     }, 40);
   },
 
@@ -445,7 +445,7 @@ window.immoModalsModule = {
     this.generateLoiText();
     this.offerModalOpen = true;
     setTimeout(() => {
-      if (window.lucide) window.lucide.createIcons();
+      if (window.refreshLucideIcons) window.refreshLucideIcons();
     }, 50);
   },
 
@@ -668,7 +668,7 @@ E-Mail: ${this.offerData.buyerEmail}`;
     this.importError = '';
     this.urlImportModalOpen = true;
     this.$nextTick(() => {
-      if (window.lucide) window.lucide.createIcons();
+      if (window.refreshLucideIcons) window.refreshLucideIcons();
     });
   },
 
@@ -758,7 +758,7 @@ E-Mail: ${this.offerData.buyerEmail}`;
       this.newNoteText = '';
       this.showToast('Notiz gespeichert.', 'success');
       this.$nextTick(() => {
-        if (window.lucide) window.lucide.createIcons();
+        if (window.refreshLucideIcons) window.refreshLucideIcons();
       });
     } catch (err) {
       this.showToast('Fehler beim Speichern der Notiz: ' + err.message, 'error');
@@ -863,7 +863,7 @@ E-Mail: ${this.offerData.buyerEmail}`;
         this.refreshOneProviderBalance();
       }
       this.$nextTick(() => {
-        if (window.lucide) window.lucide.createIcons();
+        if (window.refreshLucideIcons) window.refreshLucideIcons();
       });
     } catch (err) {
       this.aiFollowupError = err.message || 'Unbekannter Fehler bei der KI-Rückfrage.';
@@ -1148,7 +1148,7 @@ E-Mail: ${this.offerData.buyerEmail}`;
       this.zvgExtractError = err.message || 'Unbekannter Fehler bei der ZVG-PDF-Extraktion';
     } finally {
       this.isExtractingZvgPdf = false;
-      setTimeout(() => { if (window.lucide) lucide.createIcons(); }, 60);
+      setTimeout(() => { if (window.refreshLucideIcons) window.refreshLucideIcons(); }, 60);
     }
   },
 

@@ -22,7 +22,9 @@
                   <span>Filter</span>
                 </button>
                 <button @click="triggerLiveScrape(filters.q)" :disabled="isScraping" class="flex-1 sm:flex-none min-w-[115px] px-3 py-2 sm:py-1.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white text-xs font-bold rounded-lg shadow-sm flex items-center justify-center gap-1.5 transition-all whitespace-nowrap cursor-pointer" title="Neue Live-Deals über Portale (Kleinanzeigen, ImmoScout24, Immowelt) suchen & importieren">
-                  <i data-lucide="globe" class="w-3.5 h-3.5" :class="isScraping ? 'animate-spin' : ''"></i>
+                  <span class="inline-flex items-center justify-center shrink-0" :class="isScraping ? 'animate-spin' : ''">
+                    <i data-lucide="globe" class="w-3.5 h-3.5"></i>
+                  </span>
                   <span x-text="isScraping ? 'Suche...' : 'Deals suchen'"></span>
                 </button>
                 <button @click="openUrlImportModal()" class="flex-1 sm:flex-none min-w-[105px] px-3 py-2 sm:py-1.5 bg-gradient-to-r from-sky-600 to-indigo-600 hover:from-sky-700 hover:to-indigo-700 text-white text-xs font-bold rounded-lg shadow-sm flex items-center justify-center gap-1.5 transition-all whitespace-nowrap cursor-pointer" title="Exposé-Link direkt importieren">
@@ -324,7 +326,9 @@
                   <div class="flex items-center gap-1">
                     <!-- Single Live Check Button -->
                     <button @click.stop="checkPropertyAvailability(prop)" class="p-1.5 rounded-lg text-slate-400 hover:text-sky-600 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer" title="Verfügbarkeit prüfen">
-                      <i data-lucide="refresh-cw" class="w-3.5 h-3.5" :class="prop.checking ? 'animate-spin text-sky-600' : ''"></i>
+                      <span class="inline-flex items-center justify-center shrink-0" :class="prop.checking ? 'animate-spin text-sky-600' : ''">
+                        <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
+                      </span>
                     </button>
                     <template x-if="!prop.is_online">
                       <button @click.stop="deleteProperty(prop.id, $event)" class="p-1.5 rounded-lg text-rose-500 hover:text-rose-700 hover:bg-rose-50 dark:hover:bg-rose-950/50 cursor-pointer" title="Löschen">
@@ -432,7 +436,9 @@
 
                       <!-- Single Property Live Check Button -->
                       <button @click.stop="checkPropertyAvailability(prop)" title="Live auf Portal prüfen" class="p-1 rounded text-slate-400 hover:text-sky-600 hover:bg-slate-100 dark:hover:bg-slate-800">
-                        <i data-lucide="refresh-cw" class="w-3 h-3" :class="prop.checking ? 'animate-spin text-sky-600' : ''"></i>
+                        <span class="inline-flex items-center justify-center shrink-0" :class="prop.checking ? 'animate-spin text-sky-600' : ''">
+                          <i data-lucide="refresh-cw" class="w-3 h-3"></i>
+                        </span>
                       </button>
 
                       <!-- Quick Delete Button for Deactivated Deals -->

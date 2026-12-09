@@ -60,18 +60,39 @@
   </script>
   <!-- Lucide Icons -->
   <script src="https://unpkg.com/lucide@latest"></script>
+  <script>
+    window.refreshLucideIcons = function (root) {
+      if (!window.lucide) return;
+      const scope = root && typeof root.querySelectorAll === 'function' ? root : document;
+      // Bereits gerenderte SVGs ohne dynamisches :data-lucide aus dem Scan nehmen,
+      // damit Alpine-:class-Zustände (z. B. animate-spin) beim Nachrendern neuer Icons erhalten bleiben.
+      const markRendered = () => {
+        scope.querySelectorAll('svg[data-lucide]').forEach((svg) => {
+          if (svg.hasAttribute(':data-lucide') || svg.hasAttribute('x-bind:data-lucide')) return;
+          const name = svg.getAttribute('data-lucide');
+          if (name) svg.setAttribute('data-lucide-rendered', name);
+          svg.removeAttribute('data-lucide');
+        });
+      };
+      markRendered();
+      if (scope.querySelector('[data-lucide], [icon-name]')) {
+        window.lucide.createIcons({ root: scope });
+        markRendered();
+      }
+    };
+  </script>
   <!-- MapLibre GL for OpenFreeMap -->
   <link href="https://unpkg.com/maplibre-gl@3.6.2/dist/maplibre-gl.css" rel="stylesheet" />
   <script src="https://unpkg.com/maplibre-gl@3.6.2/dist/maplibre-gl.js"></script>
   <!-- Custom CSS -->
   <link rel="stylesheet" href="/static/css/style.css?v=2.4">
   <!-- Sub-modules for immoApp -->
-  <script src="/static/js/modules/map.js?v=2.4"></script>
-  <script src="/static/js/modules/calculator.js?v=2.4"></script>
-  <script src="/static/js/modules/alerts.js?v=2.5"></script>
-  <script src="/static/js/modules/modals.js?v=2.4"></script>
+  <script src="/static/js/modules/map.js?v=2.6"></script>
+  <script src="/static/js/modules/calculator.js?v=2.6"></script>
+  <script src="/static/js/modules/alerts.js?v=2.6"></script>
+  <script src="/static/js/modules/modals.js?v=2.6"></script>
   <!-- Alpine.js Core & Plugins -->
-  <script defer src="/static/js/app.js?v=2.4"></script>
+  <script defer src="/static/js/app.js?v=2.6"></script>
   <script defer src="https://unpkg.com/alpinejs@3.13.5/dist/cdn.min.js"></script>
 </head>
 <body class="bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-100 antialiased min-h-screen flex flex-col transition-colors duration-200" x-data="immoApp">
@@ -98,7 +119,9 @@
         
         <!-- Live Status Checker Button (Global) -->
         <button @click="checkAllAvailability()" :disabled="checkingAll" class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 border border-emerald-300 dark:border-emerald-800 rounded-lg shadow-2xs transition-colors whitespace-nowrap">
-          <i data-lucide="refresh-cw" class="w-3.5 h-3.5" :class="checkingAll ? 'animate-spin text-emerald-600' : 'text-emerald-600 dark:text-emerald-400'"></i>
+          <span class="inline-flex items-center justify-center shrink-0" :class="checkingAll ? 'animate-spin text-emerald-600' : 'text-emerald-600 dark:text-emerald-400'">
+            <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
+          </span>
           <span x-text="checkingAll ? 'Prüfe Portale...' : 'Live-Status prüfen'"></span>
         </button>
 
@@ -167,7 +190,9 @@
                   ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800 hover:bg-emerald-100' 
                   : 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-300 dark:border-amber-800 hover:bg-amber-100'"
                 :title="activeAiProvider === 'oneprovider' ? 'OneProvider Dev AI ist aktiv' : (activeAiProvider === 'gemini' ? 'Google Gemini ist aktiv' : 'API-Key hinterlegen')">
-          <i data-lucide="key" class="w-3.5 h-3.5" :class="hasActiveApiKey ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-500'"></i>
+          <span class="inline-flex items-center justify-center shrink-0" :class="hasActiveApiKey ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-500'">
+            <i data-lucide="key" class="w-3.5 h-3.5"></i>
+          </span>
           <span x-text="headerApiKeyLabel"></span>
         </button>
 
@@ -229,7 +254,9 @@
       <div class="grid grid-cols-2 gap-2 text-xs">
         <!-- Live Status Checker Button -->
         <button @click="checkAllAvailability(); mobileMenuOpen = false;" :disabled="checkingAll" class="p-2 text-xs font-semibold text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 rounded-lg border border-emerald-300 dark:border-emerald-800 flex items-center justify-center gap-1.5 text-center">
-          <i data-lucide="refresh-cw" class="w-3.5 h-3.5" :class="checkingAll ? 'animate-spin' : ''"></i>
+          <span class="inline-flex items-center justify-center shrink-0" :class="checkingAll ? 'animate-spin' : ''">
+            <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
+          </span>
           <span>Live-Status</span>
         </button>
 
@@ -289,7 +316,7 @@
         <span>Lagekarte</span>
       </button>
 
-      <button @click="activeTab = 'alerts'; loadAlertsData(); setTimeout(() => lucide.createIcons(), 50)" :class="activeTab === 'alerts' ? 'border-sky-600 text-sky-600 dark:text-sky-400 dark:border-sky-400 font-semibold' : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'" class="py-2.5 sm:py-3 px-1 border-b-2 flex items-center gap-1.5 sm:gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer">
+      <button @click="activeTab = 'alerts'; loadAlertsData(); setTimeout(() => { if (window.refreshLucideIcons) window.refreshLucideIcons(); }, 50)" :class="activeTab === 'alerts' ? 'border-sky-600 text-sky-600 dark:text-sky-400 dark:border-sky-400 font-semibold' : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'" class="py-2.5 sm:py-3 px-1 border-b-2 flex items-center gap-1.5 sm:gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer">
         <i data-lucide="radio" class="w-4 h-4 text-rose-500"></i>
         <span>Suchagent &amp; Alerts</span>
         <template x-if="alertFeed.length > 0">
@@ -297,7 +324,7 @@
         </template>
       </button>
 
-      <button @click="activeTab = 'info'; setTimeout(() => lucide.createIcons(), 50)" :class="activeTab === 'info' ? 'border-sky-600 text-sky-600 dark:text-sky-400 dark:border-sky-400 font-semibold' : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'" class="py-2.5 sm:py-3 px-1 border-b-2 flex items-center gap-1.5 sm:gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer">
+      <button @click="activeTab = 'info'; setTimeout(() => { if (window.refreshLucideIcons) window.refreshLucideIcons(); }, 50)" :class="activeTab === 'info' ? 'border-sky-600 text-sky-600 dark:text-sky-400 dark:border-sky-400 font-semibold' : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'" class="py-2.5 sm:py-3 px-1 border-b-2 flex items-center gap-1.5 sm:gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer">
         <i data-lucide="help-circle" class="w-4 h-4"></i>
         <span>Info</span>
       </button>
@@ -394,7 +421,9 @@
                   <span>Filter</span>
                 </button>
                 <button @click="triggerLiveScrape(filters.q)" :disabled="isScraping" class="flex-1 sm:flex-none min-w-[115px] px-3 py-2 sm:py-1.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white text-xs font-bold rounded-lg shadow-sm flex items-center justify-center gap-1.5 transition-all whitespace-nowrap cursor-pointer" title="Neue Live-Deals über Portale (Kleinanzeigen, ImmoScout24, Immowelt) suchen & importieren">
-                  <i data-lucide="globe" class="w-3.5 h-3.5" :class="isScraping ? 'animate-spin' : ''"></i>
+                  <span class="inline-flex items-center justify-center shrink-0" :class="isScraping ? 'animate-spin' : ''">
+                    <i data-lucide="globe" class="w-3.5 h-3.5"></i>
+                  </span>
                   <span x-text="isScraping ? 'Suche...' : 'Deals suchen'"></span>
                 </button>
                 <button @click="openUrlImportModal()" class="flex-1 sm:flex-none min-w-[105px] px-3 py-2 sm:py-1.5 bg-gradient-to-r from-sky-600 to-indigo-600 hover:from-sky-700 hover:to-indigo-700 text-white text-xs font-bold rounded-lg shadow-sm flex items-center justify-center gap-1.5 transition-all whitespace-nowrap cursor-pointer" title="Exposé-Link direkt importieren">
@@ -696,7 +725,9 @@
                   <div class="flex items-center gap-1">
                     <!-- Single Live Check Button -->
                     <button @click.stop="checkPropertyAvailability(prop)" class="p-1.5 rounded-lg text-slate-400 hover:text-sky-600 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer" title="Verfügbarkeit prüfen">
-                      <i data-lucide="refresh-cw" class="w-3.5 h-3.5" :class="prop.checking ? 'animate-spin text-sky-600' : ''"></i>
+                      <span class="inline-flex items-center justify-center shrink-0" :class="prop.checking ? 'animate-spin text-sky-600' : ''">
+                        <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
+                      </span>
                     </button>
                     <template x-if="!prop.is_online">
                       <button @click.stop="deleteProperty(prop.id, $event)" class="p-1.5 rounded-lg text-rose-500 hover:text-rose-700 hover:bg-rose-50 dark:hover:bg-rose-950/50 cursor-pointer" title="Löschen">
@@ -804,7 +835,9 @@
 
                       <!-- Single Property Live Check Button -->
                       <button @click.stop="checkPropertyAvailability(prop)" title="Live auf Portal prüfen" class="p-1 rounded text-slate-400 hover:text-sky-600 hover:bg-slate-100 dark:hover:bg-slate-800">
-                        <i data-lucide="refresh-cw" class="w-3 h-3" :class="prop.checking ? 'animate-spin text-sky-600' : ''"></i>
+                        <span class="inline-flex items-center justify-center shrink-0" :class="prop.checking ? 'animate-spin text-sky-600' : ''">
+                          <i data-lucide="refresh-cw" class="w-3 h-3"></i>
+                        </span>
                       </button>
 
                       <!-- Quick Delete Button for Deactivated Deals -->
@@ -1206,7 +1239,9 @@
                   <div class="flex items-center gap-2">
                     <span class="text-[10px] text-slate-500 dark:text-slate-400" x-text="`Stand: ${liveRates.as_of_date || 'Tagesaktuell'} (${liveRates.source_name || 'Dr. Klein'})`"></span>
                     <button type="button" @click="fetchLiveMortgageRates(true)" class="p-1 text-sky-600 dark:text-sky-400 hover:text-sky-800 hover:bg-sky-100 dark:hover:bg-sky-900/60 rounded cursor-pointer" title="Zinsen jetzt live online aktualisieren">
-                      <i data-lucide="refresh-cw" class="w-3 h-3" :class="liveRates.loading ? 'animate-spin' : ''"></i>
+                      <span class="inline-flex items-center justify-center shrink-0" :class="liveRates.loading ? 'animate-spin' : ''">
+                        <i data-lucide="refresh-cw" class="w-3 h-3"></i>
+                      </span>
                     </button>
                   </div>
                 </div>
@@ -1783,14 +1818,14 @@
       
       <!-- Unterseiten-Navigation für Info & Anleitung -->
       <div class="flex flex-wrap items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-3 no-print">
-        <button @click="infoSubTab = 'guide'; setTimeout(() => lucide.createIcons(), 50)"
+        <button @click="infoSubTab = 'guide'; setTimeout(() => { if (window.refreshLucideIcons) window.refreshLucideIcons(); }, 50)"
                 :class="(!infoSubTab || infoSubTab === 'guide') ? 'bg-sky-600 text-white font-bold shadow-sm' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'"
                 class="px-4 py-2 rounded-lg text-xs font-semibold flex items-center gap-2 transition-all cursor-pointer">
           <i data-lucide="book-open" class="w-4 h-4"></i>
           <span>System-Handbuch & Leitfaden</span>
         </button>
 
-        <button @click="infoSubTab = 'mcp'; setTimeout(() => lucide.createIcons(), 50)"
+        <button @click="infoSubTab = 'mcp'; setTimeout(() => { if (window.refreshLucideIcons) window.refreshLucideIcons(); }, 50)"
                 :class="infoSubTab === 'mcp' ? 'bg-sky-600 text-white font-bold shadow-sm' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'"
                 class="px-4 py-2 rounded-lg text-xs font-semibold flex items-center gap-2 transition-all cursor-pointer">
           <i data-lucide="bot" class="w-4 h-4"></i>
@@ -2088,7 +2123,9 @@
               <input type="text" readonly :value="mcpToken" placeholder="Lade Token..." class="font-mono text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-3 py-2 flex-1 min-w-0 text-slate-800 dark:text-slate-200">
               <div class="flex flex-wrap sm:flex-nowrap items-center gap-2 shrink-0">
                 <button @click="regenerateMcpToken()" :disabled="mcpRegenerating" title="Neuen Token erzeugen" class="flex-1 sm:flex-none justify-center px-3 py-2 bg-slate-200 hover:bg-slate-300 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-200 text-xs font-semibold rounded shadow-sm transition-colors flex items-center gap-1.5 cursor-pointer">
-                  <i data-lucide="refresh-cw" class="w-4 h-4 shrink-0" :class="{ 'animate-spin': mcpRegenerating }"></i>
+                  <span class="inline-flex items-center justify-center shrink-0" :class="{ 'animate-spin': mcpRegenerating }">
+                    <i data-lucide="refresh-cw" class="w-4 h-4"></i>
+                  </span>
                   <span>Neu generieren</span>
                 </button>
                 <button @click="copyMcpSnippet()" class="flex-1 sm:flex-none justify-center px-4 py-2 bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold rounded shadow-sm transition-colors flex items-center gap-1.5 cursor-pointer">
@@ -2196,7 +2233,9 @@
           <!-- Controls -->
           <div class="flex flex-wrap items-center gap-3 shrink-0">
             <button @click="runSearchProfiles()" :disabled="scanningProfiles" class="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl font-bold text-sm bg-rose-600 hover:bg-rose-500 text-white shadow-lg shadow-rose-600/30 transition-all cursor-pointer">
-              <i data-lucide="refresh-cw" class="w-4 h-4" :class="scanningProfiles ? 'animate-spin' : ''"></i>
+              <span class="inline-flex items-center justify-center shrink-0" :class="scanningProfiles ? 'animate-spin' : ''">
+                <i data-lucide="refresh-cw" class="w-4 h-4"></i>
+              </span>
               <span x-text="scanningProfiles ? 'Scanne Portale...' : 'Jetzt alle Profile scannen'"></span>
             </button>
             <button @click="openNewProfileModal()" class="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl font-semibold text-sm bg-white/10 hover:bg-white/20 text-white border border-white/20 transition-all cursor-pointer">
@@ -2440,7 +2479,9 @@
               <!-- Buttons -->
               <div class="flex flex-wrap items-center gap-2.5 sm:gap-3 pt-2">
                 <button @click="testTelegramConnection()" :disabled="telegramTesting" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg font-semibold text-xs bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 transition-colors cursor-pointer">
-                  <i data-lucide="send" class="w-3.5 h-3.5" :class="telegramTesting ? 'animate-spin' : ''"></i>
+                  <span class="inline-flex items-center justify-center shrink-0" :class="telegramTesting ? 'animate-spin' : ''">
+                    <i data-lucide="send" class="w-3.5 h-3.5"></i>
+                  </span>
                   <span x-text="telegramTesting ? 'Sende Test...' : 'Verbindung testen'"></span>
                 </button>
                 <button @click="saveAlertSettingsForm()" :disabled="savingAlertSettings" class="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg font-bold text-xs bg-sky-600 hover:bg-sky-500 text-white shadow-sm transition-colors cursor-pointer">
@@ -2701,7 +2742,9 @@
             class="flex flex-col items-center justify-center py-1 px-3 rounded-xl transition-all cursor-pointer"
             :class="activeTab === 'alerts' ? 'text-rose-600 dark:text-rose-400 font-bold' : 'text-slate-500 dark:text-slate-400 font-medium'">
       <div class="relative">
-        <i data-lucide="radio" class="w-5 h-5" :class="activeTab === 'alerts' ? 'text-rose-600 dark:text-rose-400' : 'text-slate-500'"></i>
+        <span class="inline-flex items-center justify-center shrink-0" :class="activeTab === 'alerts' ? 'text-rose-600 dark:text-rose-400' : 'text-slate-500'">
+          <i data-lucide="radio" class="w-5 h-5"></i>
+        </span>
         <template x-if="alertFeed.length > 0">
           <span class="absolute -top-1 -right-2 px-1 text-[9px] font-bold rounded-full bg-rose-600 text-white leading-tight" x-text="alertFeed.length > 9 ? '9+' : alertFeed.length"></span>
         </template>
@@ -2872,7 +2915,9 @@
             Abbrechen
           </button>
           <button type="submit" :disabled="isImportingUrl" class="px-5 py-2.5 rounded-lg font-bold text-white bg-sky-600 hover:bg-sky-500 shadow-sm flex items-center gap-2 transition-colors cursor-pointer disabled:opacity-50">
-            <i data-lucide="sparkles" class="w-3.5 h-3.5" :class="isImportingUrl ? 'animate-spin' : ''"></i>
+            <span class="inline-flex items-center justify-center shrink-0" :class="isImportingUrl ? 'animate-spin' : ''">
+              <i data-lucide="sparkles" class="w-3.5 h-3.5"></i>
+            </span>
             <span x-text="isImportingUrl ? 'Importiere & analysiere...' : 'Importieren & Analysieren'"></span>
           </button>
         </div>
@@ -2990,7 +3035,9 @@
                 <span x-text="selectedProperty.is_online ? 'Aktiv & Live Online' : 'Deaktiviert'"></span>
               </span>
               <button @click="checkPropertyAvailability(selectedProperty)" class="text-slate-400 hover:text-sky-600 p-1" title="Verfügbarkeit jetzt prüfen">
-                <i data-lucide="refresh-cw" class="w-3.5 h-3.5" :class="selectedProperty.checking ? 'animate-spin text-sky-600' : ''"></i>
+                <span class="inline-flex items-center justify-center shrink-0" :class="selectedProperty.checking ? 'animate-spin text-sky-600' : ''">
+                  <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
+                </span>
               </button>
             </div>
           </div>
@@ -3131,7 +3178,9 @@
 
               <!-- Re-Audit Button -->
               <button @click="triggerAiAudit(selectedProperty, true)" :disabled="isAuditing || selectedProperty.is_online === 0 || selectedProperty.availability_status === 'offline'" class="w-full sm:w-auto justify-center inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white text-xs font-semibold shadow transition-all text-center">
-                <i data-lucide="refresh-cw" class="w-3.5 h-3.5 shrink-0" :class="isAuditing ? 'animate-spin' : ''"></i>
+                <span class="inline-flex items-center justify-center shrink-0" :class="isAuditing ? 'animate-spin' : ''">
+                  <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
+                </span>
                 <span x-text="isAuditing ? 'Ganzheitliche Prüfung läuft...' : 'Ganzheitliche Exposé-Prüfung (Zahlen, Text & Bilder)'"></span>
               </button>
             </div>
@@ -3163,7 +3212,9 @@
                   <button @click="extractZvgPdf(selectedProperty, Boolean(selectedProperty.ai_analysis?.zvg_gutachten?.success))"
                           :disabled="isExtractingZvgPdf"
                           class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold shadow-sm transition-all shrink-0">
-                    <i data-lucide="file-search" class="w-3.5 h-3.5 shrink-0" :class="isExtractingZvgPdf ? 'animate-pulse' : ''"></i>
+                    <span class="inline-flex items-center justify-center shrink-0" :class="isExtractingZvgPdf ? 'animate-pulse' : ''">
+                      <i data-lucide="file-search" class="w-3.5 h-3.5"></i>
+                    </span>
                     <span x-text="isExtractingZvgPdf ? 'PDF & Fotos werden extrahiert...' : (selectedProperty.ai_analysis?.zvg_gutachten?.success ? '↻ Gutachten-PDF neu einlesen (0 ct)' : '📄 Gutachten-PDF & Fotos auslesen (0 ct)')"></span>
                   </button>
                 </div>
@@ -4054,7 +4105,9 @@
                       
                       <button @click="triggerImageAnalysis(selectedProperty.id)" :disabled="isAnalyzingImages" 
                               class="w-full sm:w-auto justify-center px-3.5 py-1.5 bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white rounded-lg text-xs font-semibold shadow-xs flex items-center gap-1.5 transition-colors cursor-pointer">
-                        <i data-lucide="sparkles" class="w-3.5 h-3.5 shrink-0" :class="isAnalyzingImages ? 'animate-spin' : ''"></i>
+                        <span class="inline-flex items-center justify-center shrink-0" :class="isAnalyzingImages ? 'animate-spin' : ''">
+                          <i data-lucide="sparkles" class="w-3.5 h-3.5"></i>
+                        </span>
                         <span x-text="isAnalyzingImages ? 'Analysiere Fotos per KI...' : (selectedProperty.image_analysis ? '🔄 Fotos erneut per KI prüfen' : '📸 KI-Bildanalyse jetzt starten')"></span>
                       </button>
                     </div>
@@ -4076,7 +4129,9 @@
                         <button @click="triggerImageAnalysis(selectedProperty.id)" 
                                 :disabled="isAnalyzingImages"
                                 class="px-4 py-2 bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white font-bold text-xs rounded-lg shadow-sm flex items-center gap-2 transition-all cursor-pointer">
-                          <i data-lucide="sparkles" class="w-4 h-4" :class="isAnalyzingImages ? 'animate-spin' : ''"></i>
+                          <span class="inline-flex items-center justify-center shrink-0" :class="isAnalyzingImages ? 'animate-spin' : ''">
+                            <i data-lucide="sparkles" class="w-4 h-4"></i>
+                          </span>
                           <span x-text="isAnalyzingImages ? 'Analysiere Fotos per KI...' : '📸 KI-Bildanalyse jetzt starten'"></span>
                         </button>
                         <button @click="openApiKeyModal(selectedProperty.id)" 
@@ -4102,7 +4157,9 @@
                             <div class="mt-2 flex items-center gap-2">
                               <button @click="triggerImageAnalysis(selectedProperty.id)" :disabled="isAnalyzingImages"
                                       class="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-xs font-bold shadow-xs flex items-center gap-1.5 transition-colors cursor-pointer">
-                                <i data-lucide="refresh-cw" class="w-3.5 h-3.5" :class="isAnalyzingImages ? 'animate-spin' : ''"></i>
+                                <span class="inline-flex items-center justify-center shrink-0" :class="isAnalyzingImages ? 'animate-spin' : ''">
+                                  <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
+                                </span>
                                 <span>Bilder-KI jetzt wiederholen</span>
                               </button>
                             </div>
@@ -4658,7 +4715,9 @@
                       <button @click.stop="copyDescription(selectedProperty.description)" class="text-[11px] px-2 py-0.5 rounded bg-white dark:bg-slate-700 border border-slate-200 dark:border-slate-600 hover:text-sky-600 font-semibold" title="Text kopieren">
                         Kopieren
                       </button>
-                      <i data-lucide="chevron-down" class="w-4 h-4 transition-transform duration-200" :class="showFullDesc ? 'rotate-180' : ''"></i>
+                      <span class="inline-flex items-center justify-center shrink-0 transition-transform duration-200" :class="showFullDesc ? 'rotate-180' : ''">
+                        <i data-lucide="chevron-down" class="w-4 h-4"></i>
+                      </span>
                     </div>
                   </div>
 
@@ -5019,7 +5078,9 @@
                           :disabled="refreshingBalance"
                           title="Kontostand aktualisieren"
                           class="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition-colors cursor-pointer disabled:opacity-50">
-                    <i data-lucide="refresh-cw" class="w-3.5 h-3.5" :class="refreshingBalance ? 'animate-spin text-indigo-600' : ''"></i>
+                    <span class="inline-flex items-center justify-center shrink-0" :class="refreshingBalance ? 'animate-spin text-indigo-600' : ''">
+                      <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
+                    </span>
                   </button>
                   <a href="https://oneprovider.dev" target="_blank" rel="noopener noreferrer" 
                      class="px-2.5 py-1.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 border border-indigo-200 dark:border-indigo-800 text-[11px] font-bold flex items-center gap-1 transition-colors">
@@ -5081,13 +5142,15 @@
         <!-- 4. TRANSPARENTE PREIS- & KOSTENAUFSTELLUNG (COLLAPSIBLE) -->
         <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-850 overflow-hidden">
           <button type="button" 
-                  @click="showTokenPricing = !showTokenPricing; $nextTick(() => { if (window.lucide) lucide.createIcons(); })" 
+                  @click="showTokenPricing = !showTokenPricing; $nextTick(() => { if (window.refreshLucideIcons) window.refreshLucideIcons(); })" 
                   class="w-full p-3.5 flex items-center justify-between text-left text-xs font-bold text-slate-800 dark:text-slate-200 hover:bg-slate-100/60 dark:hover:bg-slate-800 transition-colors cursor-pointer">
             <span class="flex items-center gap-2">
               <i data-lucide="calculator" class="w-4 h-4 text-sky-600 dark:text-sky-400"></i>
               <span>📊 Modellpreise &amp; Kostenaufstellung (pro 1 Mio. Tokens)</span>
             </span>
-            <i data-lucide="chevron-down" class="w-4 h-4 transition-transform duration-200" :class="showTokenPricing ? 'rotate-180' : ''"></i>
+            <span class="inline-flex items-center justify-center shrink-0 transition-transform duration-200" :class="showTokenPricing ? 'rotate-180' : ''">
+              <i data-lucide="chevron-down" class="w-4 h-4"></i>
+            </span>
           </button>
 
           <div x-show="showTokenPricing" x-cloak class="p-3.5 pt-0 border-t border-slate-200/60 dark:border-slate-800 space-y-3 text-xs">
@@ -5165,7 +5228,9 @@
                   :disabled="apiKeySaving"
                   type="button"
                   class="px-5 py-2.5 bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white text-xs font-bold rounded-lg shadow-sm flex items-center gap-1.5 transition-colors cursor-pointer">
-            <i data-lucide="check" class="w-3.5 h-3.5" :class="apiKeySaving ? 'animate-spin' : ''"></i>
+            <span class="inline-flex items-center justify-center shrink-0" :class="apiKeySaving ? 'animate-spin' : ''">
+              <i data-lucide="check" class="w-3.5 h-3.5"></i>
+            </span>
             <span x-text="apiKeySaving ? 'Verifiziere &amp; Speichere...' : 'Speichern &amp; Aktivieren'"></span>
           </button>
         </div>
@@ -5258,7 +5323,9 @@
           Abbrechen
         </button>
         <button type="button" @click="triggerLiveScrape()" :disabled="isScraping" class="px-5 py-2 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg shadow-sm flex items-center gap-2 transition-all">
-          <i data-lucide="search" class="w-3.5 h-3.5" :class="isScraping ? 'animate-spin' : ''"></i>
+          <span class="inline-flex items-center justify-center shrink-0" :class="isScraping ? 'animate-spin' : ''">
+            <i data-lucide="search" class="w-3.5 h-3.5"></i>
+          </span>
           <span x-text="isScraping ? 'Durchsuche Portale...' : 'Jetzt Live-Deals suchen'"></span>
         </button>
       </div>
@@ -5289,7 +5356,7 @@
 
       <!-- 2-Step Workflow Navigation Tabs -->
       <div class="px-4 sm:px-6 pt-3 bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 flex items-center gap-2 overflow-x-auto no-scrollbar flex-nowrap sm:flex-wrap">
-        <button type="button" @click="offerData.step = 'docs'; setTimeout(() => lucide.createIcons(), 20)"
+        <button type="button" @click="offerData.step = 'docs'; setTimeout(() => { if (window.refreshLucideIcons) window.refreshLucideIcons(); }, 20)"
                 class="px-3.5 py-2 text-xs font-bold rounded-t-lg border-b-2 transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
                 :class="offerData.step === 'docs' ? 'border-sky-600 text-sky-700 dark:text-sky-300 bg-white dark:bg-slate-900' : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'">
           <span>1. 📩 Unterlagen-E-Mail</span>
@@ -5297,7 +5364,7 @@
                 x-text="(offerData.docChecklist || []).filter(d => d.checked).length"></span>
         </button>
         <span class="text-slate-400 text-xs shrink-0">➔</span>
-        <button type="button" @click="offerData.step = 'loi'; setTimeout(() => lucide.createIcons(), 20)"
+        <button type="button" @click="offerData.step = 'loi'; setTimeout(() => { if (window.refreshLucideIcons) window.refreshLucideIcons(); }, 20)"
                 class="px-3.5 py-2 text-xs font-bold rounded-t-lg border-b-2 transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
                 :class="offerData.step === 'loi' ? 'border-emerald-600 text-emerald-700 dark:text-emerald-300 bg-white dark:bg-slate-900' : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'">
           <span>2. 🎯 Kaufangebot (Letter of Intent)</span>
@@ -5426,14 +5493,14 @@
                 <i data-lucide="copy" class="w-3.5 h-3.5"></i>
                 <span>E-Mail kopieren</span>
               </button>
-              <button @click="offerData.step = 'loi'; setTimeout(() => lucide.createIcons(), 20)" class="px-4 py-2 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg shadow-sm flex items-center gap-1.5 transition-all cursor-pointer">
+              <button @click="offerData.step = 'loi'; setTimeout(() => { if (window.refreshLucideIcons) window.refreshLucideIcons(); }, 20)" class="px-4 py-2 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg shadow-sm flex items-center gap-1.5 transition-all cursor-pointer">
                 <span>➔ Weiter zu LOI</span>
               </button>
             </div>
           </template>
           <template x-if="offerData.step === 'loi'">
             <div class="flex flex-wrap items-center gap-2">
-              <button @click="offerData.step = 'docs'; setTimeout(() => lucide.createIcons(), 20)" class="px-3.5 py-2 text-xs font-semibold text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/60 hover:bg-sky-100 border border-sky-300 dark:border-sky-800 rounded-lg cursor-pointer">
+              <button @click="offerData.step = 'docs'; setTimeout(() => { if (window.refreshLucideIcons) window.refreshLucideIcons(); }, 20)" class="px-3.5 py-2 text-xs font-semibold text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/60 hover:bg-sky-100 border border-sky-300 dark:border-sky-800 rounded-lg cursor-pointer">
                 ← Unterlagen-E-Mail
               </button>
               <button @click="copyLoiText()" class="px-5 py-2 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg shadow-sm flex items-center gap-1.5 transition-all cursor-pointer">
@@ -5580,10 +5647,10 @@
   <script>
     // Initialize Lucide icons on load and dynamic changes
     document.addEventListener('DOMContentLoaded', () => {
-      lucide.createIcons();
+      if (window.refreshLucideIcons) window.refreshLucideIcons();
     });
     document.addEventListener('alpine:initialized', () => {
-      setTimeout(() => lucide.createIcons(), 100);
+      setTimeout(() => { if (window.refreshLucideIcons) window.refreshLucideIcons(); }, 100);
     });
   </script>
 
