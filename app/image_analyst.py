@@ -270,6 +270,23 @@ _REAL_EBK_REGEX = re.compile(
 )
 
 
+_NEGATED_AI_STAGING_RE = re.compile(
+    r"\b(?:kein(?:e[nmrs]?)?|nicht(?:\s+als)?|ohne|handelt\s+(?:es\s+)?sich\s+nicht\s+um)\s+"
+    r"(?:ein(?:e[nmrs]?)?\s+)?"
+    r"(?:virtual\s*staging|ki[-\s]?staging|staging[-\s]?foto\w*|ki[-\s]?visualisierung\w*|"
+    r"ki[-\s]?generiert\w*|ai[-\s]?generated|ai[-\s]?generiert\w*|fotomontage\w*|"
+    r"retuschiert\w*|einrichtungsbeispiel\w*|einrichtungsvorschlag|musterfoto\w*|symbolfoto\w*|symbolbild\w*|"
+    r"3d[-\s]?visualisierung\w*|digital(?:e[nmrs]?)?\s+(?:bearbeitet\w*|m[öo]blier\w*|eingerichtet\w*|eingef[üu]gt\w*|visualisier\w*|staging)|"
+    r"visualisierung\w*|staging)\b",
+    re.IGNORECASE,
+)
+
+
+def _strip_negated_ai_staging_mentions(text: str) -> str:
+    """Remove negated AI-staging phrases such as 'keine KI-Visualisierung' before matching."""
+    return _NEGATED_AI_STAGING_RE.sub(" ", str(text or ""))
+
+
 def is_ai_generated_photo(
     tag: str = "",
     description: str = "",
@@ -283,12 +300,7 @@ def is_ai_generated_photo(
     if any(k in t for k in ("ki-visualisierung", "virtual staging", "ki-generiert", "ai-generated")):
         return True
     combined = f"{description or ''} {' '.join(findings or [])}"
-    cleaned = re.sub(
-        r"\b(?:kein(?:e[nmrs]?)?|nicht|ohne)\s+(?:virtual\s*staging|ki[-\s]?visualisierung\w*|ki[-\s]?generiert\w*|ai[-\s]?generated|fotomontage\w*|retuschiert\w*|einrichtungsbeispiel\w*|visualisierung\w*)\b",
-        " ",
-        combined,
-        flags=re.IGNORECASE,
-    )
+    cleaned = _strip_negated_ai_staging_mentions(combined)
     return bool(_AI_STAGING_REGEX.search(cleaned))
 
 
@@ -651,7 +663,7 @@ def call_gemini_vision(
     photo_indices: Optional[List[int]] = None,
 ) -> Optional[Dict[str, Any]]:
     """
-    Phase-3-Vision-Gesamtbewertung: Prüft bis zu 10 echte Schlüsselbilder (ohne KI-Staging/Pläne)
+    Phase-3-Vision-Gesamtbewertung: Prüft bis zu 14 echte Schlüsselbilder (ohne KI-Staging/Pläne)
     zusammen mit dem vollständigen Phase-1-Foto-Inventar aller Galeriebilder für eine
     widerspruchsfreie Bausachverständigen-Bewertung und CaPEx-Kalkulation.
     """
@@ -659,7 +671,7 @@ def call_gemini_vision(
     if not gemini_key or not images_base64:
         return None
 
-    active_images = images_base64[:10]
+    active_images = images_base64[:14]
     active_indices = (
         list(photo_indices[:len(active_images)])
         if photo_indices and len(photo_indices) >= len(active_images)
@@ -675,6 +687,7 @@ def call_gemini_vision(
         )
 
     phase1_block = ""
+    unannotated_indices: List[int] = []
     classification_instruction = f"Klassifiziere und beschreibe JEDES der beigefügten Fotos ({', '.join(f'#{i}' for i in active_indices)}) einzeln der Reihe nach."
     if phase1_photos:
         lines = []
@@ -685,6 +698,8 @@ def call_gemini_vision(
             p_idx = p.get("index")
             p_tag = p.get("tag") or "📷 Exposé-Foto"
             p_desc = str(p.get("description") or "").strip()[:140]
+            if p_idx in active_indices and not p.get("is_blueprint") and (not p_desc or p_desc == "Foto aus Exposé-Galerie"):
+                unannotated_indices.append(int(p_idx))
             flags = []
             if p.get("is_blueprint"):
                 flags.append("PLAN")
@@ -703,10 +718,18 @@ def call_gemini_vision(
             + "\nWICHTIG ZUM GESAMTPROTOKOLL: Die als echte Innenräume erkannten Fotos sind TEIL DIESER IMMOBILIE – "
             "behaupte NIEMALS 'keine Innenraumfotos' oder 'nicht abgebildet', wenn ein Raum im Phase-1-Protokoll oder in den beigefügten Fotos dokumentiert ist!\n"
         )
+        unannotated_note = ""
+        if unannotated_indices:
+            miss_str = ", ".join(f"#{i}" for i in unannotated_indices)
+            unannotated_note = (
+                f" WICHTIG: Für die in Phase 1 noch unbeschriebenen Fotos ({miss_str}) MUSST du zwingend "
+                "für jedes dieser Fotos einen vollständigen Eintrag in `photo_classifications` zurückgeben!"
+            )
         classification_instruction = (
-            "Alle Fotos wurden bereits in Phase 1 einzeln beschrieben. Du kannst `photo_classifications` als `[]` leer lassen "
-            "und dich komplett auf die Zustandsbewertung (`categories`, `visual_capex_items`, `investor_summary`) konzentrieren. "
-            "Falls dir erst beim Raum-Quervergleich in Phase 3 auffällt, dass ein Foto (z. B. #12 gegenüber leerem Raum #10/#13) "
+            "Die meisten Fotos wurden bereits in Phase 1 einzeln beschrieben. Du kannst bereits beschriebene Fotos in `photo_classifications` "
+            "auslassen und dich auf die Zustandsbewertung (`categories`, `visual_capex_items`, `investor_summary`) konzentrieren."
+            + unannotated_note +
+            " Falls dir erst beim Raum-Quervergleich in Phase 3 auffällt, dass ein Foto (z. B. #12 gegenüber leerem Raum #10/#13) "
             "digital bearbeitet / KI-Staging ist, trage dessen 1-basierte Fotonummer zwingend in `ai_staged_photo_indices` ein."
         )
 
@@ -720,7 +743,8 @@ WICHTIGE PRÜFKRITERIEN:
 0. KI-GENERIERTE BILDER, MUSTERFOTOS & VIRTUAL STAGING STRIKT AUSSCHLIESSEN (EXTREM WICHTIG!):
    - Prüfe bei jedem Foto kritisch, ob es sich um eine KI-generierte Visualisierung, Virtual Staging, digitale Möblierung, ein fiktives Einrichtungsbeispiel, ein Musterfoto ohne Objektbezug oder eine Werbegrafik handelt (oft daran erkennbar, dass derselbe leere Raum auf einem anderen Foto leer ist und hier plötzlich virtuell mit Küche/Möbeln dargestellt wird, oder an Hinweisen wie "Virtual Staging", "Visualisierung", "Einrichtungsbeispiel", "KI-generiert", "Musterfoto").
    - Setze bei solchen Bildern zwingend `"is_ai_generated": true` (der Raum-`tag` wie z. B. `"🍳 Küche / EBK"` oder `"🛋️ Wohnbereich / Wohnzimmer"` darf zur besseren Orientierung beibehalten werden, das Bild gilt aber durch `is_ai_generated: true` nicht als realer Zustand).
-   - Solche KI-/Muster-/Staging-Bilder zeigen NICHT den realen Ist-Zustand! Sie dürfen NIEMALS für Zustandsnoten (`categories`, `overall_visual_score`) oder als Entlastung für Bauteile (weder als vorhandene Einbauküche noch als intakte Fenster/Fassade mit 0 € CaPEx!) herangezogen werden. Wenn das echte Foto der Küche leer ist und nur das KI-Bild eine Einbauküche zeigt, gilt die EBK als NICHT vorhanden (volle Kosten für neue EBK ansetzen!).{mfh_hint}
+   - Solche KI-/Muster-/Staging-Bilder zeigen NICHT den realen Ist-Zustand! Sie dürfen NIEMALS für Zustandsnoten (`categories`, `overall_visual_score`) oder als Entlastung für Bauteile (weder als vorhandene Einbauküche noch als intakte Fenster/Fassade mit 0 € CaPEx!) herangezogen werden. Wenn das echte Foto der Küche leer ist und nur das KI-Bild eine Einbauküche zeigt, gilt die EBK als NICHT vorhanden (volle Kosten für neue EBK ansetzen!).
+   - Erwähne in `notice`/`findings` ausschließlich TATSÄCHLICH erkannte KI-/Staging-Fotos; verwende bei normalen, echten Fotos (z. B. einer farbig lackierten oder älteren Küche) niemals verneinte Formulierungen wie „keine KI-Visualisierung“.{mfh_hint}
 1. Prüfe anhand der beigefügten Schlüssel-Fotos UND des Phase-1-Protokolls, ob echte Innenraumfotos vorliegen.
 2. Wenn nur Bauzeichnungen/Pläne/Außenfotos vorliegen: Gib in 'notice' an, dass keine Innenraumfotos vorliegen, und leite den Zustand/CaPEx aus der Objektbeschreibung ab (z.B. wenn Verkäufer 'Renovieren!!!!' oder Sanierungsstau angibt).
 3. Untersuche den visuellen IST-Zustand folgender 6 Bauteile auf den Fotos:
@@ -938,15 +962,51 @@ class ClassificationList(list):
         self.token_usage = token_usage or {"prompt_tokens": 0, "candidates_tokens": 0, "total_tokens": 0}
 
 
+def _align_photo_classifications_to_expected(
+    pcs: Any,
+    expected_indices: List[int],
+) -> List[Dict[str, Any]]:
+    """Map batch photo classification items onto exact gallery indices without overwriting earlier slots."""
+    aligned_pcs: List[Dict[str, Any]] = []
+    used_in_chunk = set()
+    for k, item in enumerate(pcs or []):
+        if not isinstance(item, dict):
+            continue
+        c_item = dict(item)
+        cur_idx = c_item.get("index")
+        try:
+            cur_idx = int(cur_idx)
+        except (TypeError, ValueError):
+            cur_idx = None
+        if cur_idx not in expected_indices or cur_idx in used_in_chunk:
+            if (
+                cur_idx is not None
+                and 1 <= cur_idx <= len(expected_indices)
+                and expected_indices[cur_idx - 1] not in used_in_chunk
+            ):
+                c_item["index"] = expected_indices[cur_idx - 1]
+            elif k < len(expected_indices) and expected_indices[k] not in used_in_chunk:
+                c_item["index"] = expected_indices[k]
+            else:
+                remaining = [ei for ei in expected_indices if ei not in used_in_chunk]
+                if not remaining:
+                    continue
+                c_item["index"] = remaining[0]
+        used_in_chunk.add(int(c_item["index"]))
+        aligned_pcs.append(c_item)
+    return aligned_pcs
+
+
 def classify_extra_photos_with_gemini(
     extra_images_b64: List[Tuple[str, str]],
     start_index: int,
     property_data: Dict[str, Any],
     api_key: Optional[str] = None,
-    photo_indices: Optional[List[int]] = None
+    photo_indices: Optional[List[int]] = None,
+    model_offset: int = 0,
 ) -> List[Dict[str, Any]]:
     """
-    Klassifiziert und beschreibt ergänzende Galerie-Fotos (ab Bild 9 bis zum Galerieende) in kompakten Batches,
+    Klassifiziert und beschreibt Galerie-Fotos in kompakten Batches,
     damit auch größere Inserate auf jedem einzelnen Bild eine verständliche KI-Erklärung erhalten.
     Verhindert Index-Drift durch explizite Nummerierung und strenge Zuordnung jedes Fotos.
     """
@@ -956,10 +1016,10 @@ def classify_extra_photos_with_gemini(
 
     expected_indices = photo_indices if (photo_indices and len(photo_indices) == len(extra_images_b64)) else list(range(start_index, start_index + len(extra_images_b64)))
     idx_str = ", ".join(f"#{i}" for i in expected_indices)
-    prompt = f"""Du analysierst die weiteren Fotos der Immobilie '{property_data.get('title')}'.
-Die {len(extra_images_b64)} beigefügten Fotos haben die Nummern: {idx_str}.
-Klassifiziere und beschreibe JEDES dieser Bilder einzeln der Reihe nach mit genauer Raumzuordnung, gut lesbarer 2-3-Sätze-Erklärung und konkreten Detail-Merkmalen.
-WICHTIG: Setze im JSON für jedes Bild exakt den entsprechenden "index" aus dieser Liste ({', '.join(str(i) for i in expected_indices)}).
+    prompt = f"""Du analysierst {len(extra_images_b64)} Fotos der Immobilie '{property_data.get('title')}'.
+Die beigefügten Fotos haben die exakten Nummern: {idx_str}.
+Klassifiziere und beschreibe JEDES EINZELNE dieser {len(extra_images_b64)} Bilder lückenlos der Reihe nach mit genauer Raumzuordnung, gut lesbarer 2-3-Sätze-Erklärung und konkreten Detail-Merkmalen.
+WICHTIG: Gib im JSON-Array `photo_classifications` GENAU {len(extra_images_b64)} Einträge zurück – für jede dieser Nummern ({', '.join(str(i) for i in expected_indices)}) einen eigenen Eintrag, keines auslassen!
 
 Erkenne präzise:
 - 🌿 Balkon / Loggia (Balkon, Loggia, Dachterrasse, Freisitz, Balkonaustritt)
@@ -995,6 +1055,9 @@ Antworte AUSSCHLIESSLICH mit gültigem JSON:
         # OneProvider Dev AI Vision Batches (Fast-Tier für Foto-Kategorisierung)
         from app.llm_utils import get_model_chain, post_oneprovider_chat
         oneprovider_models = get_model_chain("vision", "oneprovider", deep=False)
+        if model_offset and len(oneprovider_models) > 1:
+            shift = model_offset % len(oneprovider_models)
+            oneprovider_models = oneprovider_models[shift:] + oneprovider_models[:shift]
         user_content = [{"type": "text", "text": prompt}]
         for p_idx, (mime_type, b64_data) in zip(expected_indices, extra_images_b64):
             user_content.append({"type": "text", "text": f"--- Foto #{p_idx} ---"})
@@ -1029,24 +1092,7 @@ Antworte AUSSCHLIESSLICH mit gültigem JSON:
                             "total_tokens": t_tok
                         }
                         pcs = parsed.get("photo_classifications", [])
-                        aligned_pcs = []
-                        for k, item in enumerate(pcs):
-                            if not isinstance(item, dict):
-                                continue
-                            c_item = dict(item)
-                            cur_idx = c_item.get("index")
-                            try:
-                                cur_idx = int(cur_idx)
-                            except (TypeError, ValueError):
-                                cur_idx = None
-                            if cur_idx not in expected_indices:
-                                if cur_idx is not None and 1 <= cur_idx <= len(expected_indices):
-                                    c_item["index"] = expected_indices[cur_idx - 1]
-                                elif k < len(expected_indices):
-                                    c_item["index"] = expected_indices[k]
-                                else:
-                                    c_item["index"] = expected_indices[-1]
-                            aligned_pcs.append(c_item)
+                        aligned_pcs = _align_photo_classifications_to_expected(pcs, expected_indices)
                         return ClassificationList(aligned_pcs, token_usage=tok_dict)
             except Exception as e:
                 logger.warning(f"Error classifying extra photos with OneProvider {model}: {e}")
@@ -1066,6 +1112,9 @@ Antworte AUSSCHLIESSLICH mit gültigem JSON:
     from app.network_security import sanitize_error_message
     from app.llm_utils import get_model_chain
     models = get_model_chain("vision", "gemini", deep=False)
+    if model_offset and len(models) > 1:
+        shift = model_offset % len(models)
+        models = models[shift:] + models[:shift]
     for model in models:
         try:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
@@ -1091,24 +1140,7 @@ Antworte AUSSCHLIESSLICH mit gültigem JSON:
                     "total_tokens": t_tok
                 }
                 pcs = parsed.get("photo_classifications", [])
-                aligned_pcs = []
-                for k, item in enumerate(pcs):
-                    if not isinstance(item, dict):
-                        continue
-                    c_item = dict(item)
-                    cur_idx = c_item.get("index")
-                    try:
-                        cur_idx = int(cur_idx)
-                    except (TypeError, ValueError):
-                        cur_idx = None
-                    if cur_idx not in expected_indices:
-                        if cur_idx is not None and 1 <= cur_idx <= len(expected_indices):
-                            c_item["index"] = expected_indices[cur_idx - 1]
-                        elif k < len(expected_indices):
-                            c_item["index"] = expected_indices[k]
-                        else:
-                            c_item["index"] = expected_indices[-1]
-                    aligned_pcs.append(c_item)
+                aligned_pcs = _align_photo_classifications_to_expected(pcs, expected_indices)
                 return ClassificationList(aligned_pcs, token_usage=tok_dict)
         except Exception as e:
             logger.warning(f"Error classifying extra photos with {model}: {sanitize_error_message(e)}")
@@ -1362,11 +1394,12 @@ def _sync_phase3_ai_staged_photos(
     for src in text_sources:
         if not src:
             continue
-        for sent in re.split(r"(?<=[.!?])\s+|\n+", src):
-            if not staging_attr_re.search(sent):
+        for sent in re.split(r"(?<=[.!?])\s+|\n+|[;]+|(?i:\s*,\s*(?:während|aber|hingegen|jedoch)\s+)", src):
+            cleaned_sent = _strip_negated_ai_staging_mentions(sent)
+            if not staging_attr_re.search(cleaned_sent):
                 continue
-            for grp_m in photo_group_re.finditer(sent):
-                prefix = sent[max(0, grp_m.start() - 35):grp_m.start()]
+            for grp_m in photo_group_re.finditer(cleaned_sent):
+                prefix = cleaned_sent[max(0, grp_m.start() - 35):grp_m.start()]
                 if real_ref_prefix_re.search(prefix):
                     continue
                 for num_str in re.findall(r"\d+", grp_m.group(1)):
@@ -1383,7 +1416,7 @@ def _sync_phase3_ai_staged_photos(
 def _select_phase2_key_photos(
     analyzed_photos: List[Dict[str, Any]],
     downloaded_b64_map: Dict[int, Tuple[str, str]],
-    max_photos: int = 10,
+    max_photos: int = 12,
 ) -> List[int]:
     """
     Phase-2-Schlüsselbildauswahl: Filtert KI-Visualisierungen und Baupläne strikt aus
@@ -1433,12 +1466,14 @@ def _select_phase2_key_photos(
         ),
         2,
     )
-    # 5. Wohn- / Schlaf- / Flurbereiche (bis 2)
+    # 5. Falls einzelne Fotos in Phase 1 noch unklassifiziert blieben, bevorzugt mitsenden
+    _add_matching(lambda p: str(p.get("description") or "").strip() == "Foto aus Exposé-Galerie", 4)
+    # 6. Wohn- / Schlaf- / Flurbereiche (bis 2)
     _add_matching(lambda p: p.get("tag") in ("🛋️ Wohnbereich / Wohnzimmer", "🛋️ Wohnbereich / Zimmer", "🛏️ Schlafzimmer / Zimmer", "🚪 Flur / Eingangsbereich"), 2)
-    # 6. Außenansicht / Balkon (max 2)
+    # 7. Außenansicht / Balkon (max 2)
     _add_matching(lambda p: p.get("tag") == "🏢 Fassade / Außenansicht", 1)
     _add_matching(lambda p: p.get("tag") == "🌿 Balkon / Loggia", 1)
-    # 7. Restliche Plätze mit weiteren Innenräumen / realen Fotos auffüllen
+    # 8. Restliche Plätze mit weiteren Innenräumen / realen Fotos auffüllen
     _add_matching(lambda p: _is_real_interior_photo(p), max_photos)
     _add_matching(lambda p: True, max_photos)
 
@@ -1616,6 +1651,10 @@ def analyze_property_images(
                 from app.network_security import validate_external_url
                 safe_url = validate_external_url(url)
                 r = requests.get(safe_url, headers=BROWSER_HEADERS, timeout=6.0)
+                if r.status_code in (429, 439, 503):
+                    import time
+                    time.sleep(0.35)
+                    r = requests.get(safe_url, headers=BROWSER_HEADERS, timeout=6.0)
                 if r.status_code == 200:
                     raw_img_bytes = r.content
 
@@ -1645,9 +1684,9 @@ def analyze_property_images(
 
         return idx, photo_info, cv_score, b64_tuple
 
-    # Fast parallel photo download (max 8 workers)
+    # Fast parallel photo download (max 4 workers to avoid CDN 439 throttling)
     indexed_urls = list(enumerate(image_urls))
-    with ThreadPoolExecutor(max_workers=min(len(indexed_urls), 8) or 1) as pool:
+    with ThreadPoolExecutor(max_workers=min(len(indexed_urls), 4) or 1) as pool:
         raw_results = list(pool.map(_fetch_photo_task, indexed_urls))
 
     # Sort results back into exact gallery order
@@ -1676,10 +1715,10 @@ def analyze_property_images(
     if gemini_key and downloaded_b64_map:
         phase1_classifications: List[Dict[str, Any]] = []
         all_photo_items = [(i, downloaded_b64_map[i]) for i in sorted(downloaded_b64_map.keys())]
-        chunk_size = 8
+        chunk_size = 4
         chunks = [all_photo_items[c_idx:c_idx + chunk_size] for c_idx in range(0, len(all_photo_items), chunk_size)]
 
-        def _classify_phase1_chunk(chk):
+        def _classify_phase1_chunk(chk, offset: int = 0):
             extra_b64 = [p[1] for p in chk]
             chk_indices = [p[0] for p in chk]
             return classify_extra_photos_with_gemini(
@@ -1688,26 +1727,53 @@ def analyze_property_images(
                 property_data=property_data,
                 api_key=gemini_key,
                 photo_indices=chk_indices,
+                model_offset=offset,
             )
 
         with ThreadPoolExecutor(max_workers=min(len(chunks), 4) or 1) as c_pool:
-            chunk_results = list(c_pool.map(_classify_phase1_chunk, chunks))
+            chunk_results = list(c_pool.map(lambda ch: _classify_phase1_chunk(ch, 0), chunks))
 
-        for extra_pcs in chunk_results:
-            tu_extra = getattr(extra_pcs, "token_usage", None)
-            if isinstance(tu_extra, dict):
-                total_prompt_tokens += int(tu_extra.get("prompt_tokens") or 0)
-                total_candidates_tokens += int(tu_extra.get("candidates_tokens") or 0)
-                total_tokens += int(tu_extra.get("total_tokens") or 0)
-            if extra_pcs:
-                phase1_classifications.extend(extra_pcs)
+        def _ingest_phase1_results(results_list) -> set:
+            nonlocal total_prompt_tokens, total_candidates_tokens, total_tokens
+            newly_covered = set()
+            for extra_pcs in results_list:
+                tu_extra = getattr(extra_pcs, "token_usage", None)
+                if isinstance(tu_extra, dict):
+                    total_prompt_tokens += int(tu_extra.get("prompt_tokens") or 0)
+                    total_candidates_tokens += int(tu_extra.get("candidates_tokens") or 0)
+                    total_tokens += int(tu_extra.get("total_tokens") or 0)
+                if extra_pcs:
+                    for item in extra_pcs:
+                        if not isinstance(item, dict):
+                            continue
+                        try:
+                            p_i = int(item.get("index", 0))
+                        except (TypeError, ValueError):
+                            continue
+                        desc_val = str(item.get("description") or "").strip()
+                        if p_i in downloaded_b64_map and desc_val and desc_val != "Foto aus Exposé-Galerie":
+                            phase1_classifications.append(item)
+                            newly_covered.add(p_i)
+            return newly_covered
+
+        covered_p1 = _ingest_phase1_results(chunk_results)
+
+        # Gap-Retry: fehlende Indizes gezielt in kompakten 3er-Batches mit Fallback-Modell nachklassifizieren
+        missing_p1 = [i for i in sorted(downloaded_b64_map.keys()) if i not in covered_p1]
+        if missing_p1:
+            logger.info(f"Phase-1 Gap-Retry für {len(missing_p1)} fehlende Fotos: {missing_p1}")
+            retry_items = [(i, downloaded_b64_map[i]) for i in missing_p1]
+            retry_chunks = [retry_items[c_idx:c_idx + 3] for c_idx in range(0, len(retry_items), 3)]
+            with ThreadPoolExecutor(max_workers=min(len(retry_chunks), 3) or 1) as r_pool:
+                retry_results = list(r_pool.map(lambda ch: _classify_phase1_chunk(ch, 1), retry_chunks))
+            covered_p1 |= _ingest_phase1_results(retry_results)
 
         phase1_completed = bool(phase1_classifications)
         if phase1_completed:
             _apply_photo_classifications(analyzed_photos, phase1_classifications)
 
         # Phase 2: KI-Visualisierungen und Grundrisse vor dem Bewertungs-Call strikt aussortieren
-        selected_indices = _select_phase2_key_photos(analyzed_photos, downloaded_b64_map, max_photos=10)
+        selected_indices = _select_phase2_key_photos(analyzed_photos, downloaded_b64_map, max_photos=12)
         selected_b64 = [downloaded_b64_map[i] for i in selected_indices]
 
         # Phase 3: Gesamtbewertung mit ausgewählten Schlüsselbildern + vollständigem Phase-1-Inventar
@@ -1729,7 +1795,7 @@ def analyze_property_images(
             total_candidates_tokens += int(tu.get("candidates_tokens") or 0)
             total_tokens += int(tu.get("total_tokens") or 0)
 
-            # Fallback/Merge: falls Phase 1 Lücken hatte, ggf. Klassifikationen aus Phase 3 ergänzen
+            # Fallback/Merge: falls Phase 1 trotz Gap-Retry Lücken hatte, Klassifikationen aus Phase 3 ergänzen
             phase3_classifications = []
             for pos, pc in enumerate(list(gemini_res.get("photo_classifications") or [])):
                 if not isinstance(pc, dict):
@@ -1745,11 +1811,28 @@ def analyze_property_images(
 
             if phase3_classifications and not phase1_completed:
                 _apply_photo_classifications(analyzed_photos, phase3_classifications)
+                for c in phase3_classifications:
+                    if str(c.get("index", "")).isdigit():
+                        covered_p1.add(int(c["index"]))
             elif phase3_classifications:
-                covered = {int(c.get("index", 0)) for c in phase1_classifications if isinstance(c, dict)}
-                missing_from_p1 = [c for c in phase3_classifications if int(c.get("index", 0)) not in covered]
+                missing_from_p1 = [
+                    c for c in phase3_classifications
+                    if str(c.get("index", "")).isdigit() and int(c["index"]) not in covered_p1
+                ]
                 if missing_from_p1:
                     _apply_photo_classifications(analyzed_photos, missing_from_p1)
+                    for c in missing_from_p1:
+                        covered_p1.add(int(c["index"]))
+
+            # Honest score: don't show a fake OpenCV default "7.0/10" on photos the vision AI never inspected
+            for p_item in analyzed_photos:
+                p_idx_i = int(p_item.get("index") or 0)
+                if (
+                    p_idx_i not in covered_p1
+                    and not p_item.get("is_blueprint")
+                    and str(p_item.get("description") or "").strip() == "Foto aus Exposé-Galerie"
+                ):
+                    p_item["quality_score"] = None
 
             _sync_phase3_ai_staged_photos(analyzed_photos, gemini_res, phase3_classifications)
 

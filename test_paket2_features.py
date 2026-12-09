@@ -538,6 +538,251 @@ class TestPaket2FunctionalGaps(unittest.TestCase):
         modals_js = Path("static/js/modules/modals.js").read_text(encoding="utf-8")
         self.assertIn("isAiStagedPhoto", modals_js)
 
+    def test_12_phase1_gap_retry_recovers_skipped_kitchen_photo_at_index_11(self):
+        """
+        Regression test for Deal #110 (Wattenscheid-City):
+        - Phase 1 runs in 4-photo batches instead of 8.
+        - Missing indices from Phase 1 trigger an automatic Gap-Retry so photo #11 (Kitchen/EBK)
+          is classified and included in Phase 2/3 key-photo selection instead of getting dropped.
+        - Photos that remain uninspected after Phase 1 + Gap-Retry + Phase 3 get quality_score=None
+          instead of a misleading OpenCV default 7.0.
+        """
+        from app import image_analyst
+
+        class _FakeImgResp:
+            status_code = 200
+            content = b"\xff\xd8\xff" + (b"0" * 2000)
+
+        cv_interior = {
+            "width": 1440,
+            "height": 960,
+            "aspect_ratio": 1.5,
+            "luminance": 140.0,
+            "warmth": 10.0,
+            "color_diff": 25.0,
+            "color_variance": 45.0,
+            "light_ratio": 0.3,
+            "is_blueprint": False,
+            "tag": "📷 Exposé-Foto",
+            "description": "Foto aus Exposé-Galerie",
+            "visual_quality_score": 7.0,
+        }
+
+        calls_seen = []
+
+        def fake_classify_extra(extra_b64, start_index, property_data, api_key=None, photo_indices=None, model_offset=0):
+            idxs = list(photo_indices or [])
+            calls_seen.append((idxs, model_offset))
+            # Verify initial batch size <= 4 (not 8)
+            if model_offset == 0:
+                self.assertLessEqual(len(idxs), 4)
+                # Deliberately skip #6, #11 (kitchen!), and #14 to simulate partial batch omissions
+                out = []
+                for i in idxs:
+                    if i in (6, 11, 14):
+                        continue
+                    out.append({
+                        "index": i,
+                        "tag": "🛁 Badezimmer & Sanitär" if i == 4 else "🛋️ Wohnbereich / Zimmer",
+                        "description": f"Heller Raum auf Foto #{i}.",
+                        "quality_score": 7.5,
+                        "is_blueprint": False,
+                        "is_ai_generated": False,
+                        "findings": ["Gepflegter Raum"],
+                    })
+                return image_analyst.ClassificationList(out)
+
+            # Gap-Retry (model_offset=1) recovers #6 and #11 (kitchen), leaves #14 missing on purpose
+            retry_out = []
+            for i in idxs:
+                if i == 11:
+                    retry_out.append({
+                        "index": 11,
+                        "tag": "🍳 Küche / EBK",
+                        "description": "Rote Einbauküche mit Cerankochfeld, Backofen, Spüle und Hängeschränken.",
+                        "quality_score": 8.0,
+                        "is_blueprint": False,
+                        "is_ai_generated": False,
+                        "findings": ["Rote Einbauküche", "Backofen & Cerankochfeld", "Spüle"],
+                    })
+                elif i == 6:
+                    retry_out.append({
+                        "index": 6,
+                        "tag": "🚪 Flur / Eingangsbereich",
+                        "description": "Gefliester Flur mit Wohnungstür.",
+                        "quality_score": 7.0,
+                        "is_blueprint": False,
+                        "is_ai_generated": False,
+                        "findings": ["Fliesenboden"],
+                    })
+            return image_analyst.ClassificationList(retry_out)
+
+        phase3_captured_indices = []
+
+        def fake_phase3(selected_b64, prop_data, full_description="", api_key=None, deep_analysis=True, phase1_photos=None, photo_indices=None):
+            phase3_captured_indices.extend(list(photo_indices or []))
+            return {
+                "overall_visual_score": 7.4,
+                "condition_rating": "GEPFLEGT",
+                "condition_label": "🟢 Gepflegte Wohnung mit funktionstüchtiger EBK",
+                "has_interior_photos": True,
+                "photo_classifications": [],
+                "ai_staged_photo_indices": [],
+                "categories": {
+                    "bathroom": {"score": 5.5, "status": "Älteres Bad", "findings": "Wanne auf Foto #4", "cost": 4000.0},
+                    "kitchen": {"score": 8.0, "status": "Einbauküche vorhanden", "findings": "Rote EBK auf Foto #11 mit Backofen und Herd.", "cost": 0.0},
+                    "flooring": {"score": 7.5, "status": "Solide", "findings": "Gepflegte Böden", "cost": 0.0},
+                    "windows": {"score": 7.0, "status": "Kunststoff", "findings": "Intakt", "cost": 0.0},
+                    "heating_electrics": {"score": 7.5, "status": "Modernisiert", "findings": "Heizkörper ok", "cost": 0.0},
+                    "walls_substance": {"score": 7.5, "status": "Gut", "findings": "Trocken", "cost": 0.0},
+                },
+                "detected_findings": ["Küche mit roter EBK auf Foto #11 vorhanden."],
+                "visual_capex_items": [],
+                "total_visual_capex": 4000.0,
+                "investor_summary": "Gepflegte Wohnung inkl. funktionaler Einbauküche auf Foto #11.",
+            }
+
+        urls = [f"https://example.com/img_{i}.jpg" for i in range(1, 15)]
+        with patch("app.network_security.validate_external_url", side_effect=lambda u: u), \
+             patch("app.image_analyst.requests.get", return_value=_FakeImgResp()), \
+             patch.object(image_analyst, "should_run_vision_ai", return_value=(True, "Test")), \
+             patch.object(image_analyst, "classify_photo", return_value=cv_interior), \
+             patch.object(image_analyst, "get_resolved_gemini_key", return_value="sk-dummy-key"), \
+             patch.object(image_analyst, "classify_extra_photos_with_gemini", side_effect=fake_classify_extra), \
+             patch.object(image_analyst, "call_gemini_vision", side_effect=fake_phase3):
+            res = image_analyst.analyze_property_images(
+                {"id": 110, "living_space": 81.2, "year_built": 1900, "description": "Maisonette mit Küche und Bad in Wattenscheid."},
+                image_urls=urls,
+                full_description="Maisonette mit Küche und Bad in Wattenscheid.",
+                api_key="sk-dummy-key",
+            )
+
+        # Verify Gap-Retry specifically requested the missing indices [6, 11, 14]
+        retry_calls = [idxs for idxs, off in calls_seen if off == 1]
+        self.assertEqual(len(retry_calls), 1)
+        self.assertEqual(retry_calls[0], [6, 11, 14])
+
+        # Verify #11 was classified as kitchen AND passed into Phase 3 key photos
+        self.assertEqual(res["analyzed_photos"][10]["tag"], "🍳 Küche / EBK")
+        self.assertIn(11, phase3_captured_indices)
+        self.assertEqual(res["categories"]["kitchen"]["score"], 8.0)
+        self.assertEqual(res["categories"]["kitchen"]["cost"], 0.0)
+
+        # Verify #14 (left uninspected even after retry) has honest quality_score=None instead of fake 7.0
+        self.assertEqual(res["analyzed_photos"][13]["description"], "Foto aus Exposé-Galerie")
+        self.assertIsNone(res["analyzed_photos"][13]["quality_score"])
+
+        # Direct test of _align_photo_classifications_to_expected duplicate prevention
+        aligned = image_analyst._align_photo_classifications_to_expected(
+            [{"index": 12, "tag": "A"}, {"index": 12, "tag": "B"}],
+            [9, 10, 11, 12],
+        )
+        self.assertEqual([a["index"] for a in aligned], [12, 10])
+
+    def test_13_negated_ai_staging_notice_does_not_flag_real_kitchen_photo(self):
+        """
+        Regression test for Deal #110 (Wattenscheid-City):
+        Phase 3 notice 'Foto #11 (Küche) wirkt wie eine reale Aufnahme, keine KI-Visualisierung ...'
+        must NOT flip photo #11 into is_ai_generated=True, while real staged photo #12 stays flagged.
+        """
+        from app import image_analyst
+
+        class _FakeImgResp:
+            status_code = 200
+            content = b"\xff\xd8\xff" + (b"0" * 2000)
+
+        cv_interior = {
+            "width": 1440,
+            "height": 960,
+            "aspect_ratio": 1.5,
+            "luminance": 140.0,
+            "warmth": 10.0,
+            "color_diff": 25.0,
+            "color_variance": 45.0,
+            "light_ratio": 0.3,
+            "is_blueprint": False,
+            "tag": "📷 Exposé-Foto",
+            "description": "Foto aus Exposé-Galerie",
+            "visual_quality_score": 7.0,
+        }
+
+        def fake_classify_extra(extra_b64, start_index, property_data, api_key=None, photo_indices=None, model_offset=0):
+            out = []
+            for i in (photo_indices or []):
+                if i == 1:
+                    out.append({
+                        "index": 1,
+                        "tag": "🍳 Küche / EBK",
+                        "description": "Kompakte Küche mit roten Oberschränken, Cerankochfeld, Backofen und Spüle.",
+                        "quality_score": 7.8,
+                        "is_blueprint": False,
+                        "is_ai_generated": False,
+                        "findings": ["Rote Küchenschränke", "Herd mit Backofen", "Spüle"],
+                    })
+                else:
+                    out.append({
+                        "index": i,
+                        "tag": "🤖 KI-Visualisierung (Virtual Staging)",
+                        "description": "Virtuell möbliertes Wohnzimmer zur Veranschaulichung.",
+                        "quality_score": 5.0,
+                        "is_blueprint": False,
+                        "is_ai_generated": True,
+                        "findings": ["Virtual Staging"],
+                    })
+            return image_analyst.ClassificationList(out)
+
+        fake_phase3 = {
+            "overall_visual_score": 7.2,
+            "condition_rating": "GEPFLEGT",
+            "condition_label": "🟡 Gepflegte Wohnung mit roter EBK",
+            "has_interior_photos": True,
+            "notice": (
+                "Foto #1 (Küche) wirkt wie eine reale Aufnahme, keine KI-Visualisierung im engeren Sinne, "
+                "aber die Küche ist sehr individuell (rote Fronten), während Foto #2 eine KI-Visualisierung zeigt."
+            ),
+            "photo_classifications": [],
+            "ai_staged_photo_indices": [2],
+            "categories": {
+                "bathroom": {"score": 7.0, "status": "Gepflegt", "findings": "Solide", "cost": 0.0},
+                "kitchen": {"score": 7.5, "status": "Einbauküche vorhanden", "findings": "Rote EBK auf Foto #1 mit Backofen und Spüle.", "cost": 0.0},
+                "flooring": {"score": 7.0, "status": "Solide", "findings": "Parkett", "cost": 0.0},
+                "windows": {"score": 6.5, "status": "Kunststoff", "findings": "Intakt", "cost": 0.0},
+                "heating_electrics": {"score": 7.5, "status": "Modernisiert", "findings": "Heizkörper", "cost": 0.0},
+                "walls_substance": {"score": 7.0, "status": "Gut", "findings": "Trocken", "cost": 0.0},
+            },
+            "detected_findings": ["Rote Einbauküche auf Foto #1 vorhanden."],
+            "visual_capex_items": [],
+            "total_visual_capex": 0.0,
+            "investor_summary": "Reale Einbauküche auf Foto #1 vorhanden; keine EBK-Neuanschaffung nötig.",
+        }
+
+        with patch("app.network_security.validate_external_url", side_effect=lambda u: u), \
+             patch("app.image_analyst.requests.get", return_value=_FakeImgResp()), \
+             patch.object(image_analyst, "should_run_vision_ai", return_value=(True, "Test")), \
+             patch.object(image_analyst, "classify_photo", return_value=cv_interior), \
+             patch.object(image_analyst, "get_resolved_gemini_key", return_value="sk-dummy-key"), \
+             patch.object(image_analyst, "classify_extra_photos_with_gemini", side_effect=fake_classify_extra), \
+             patch.object(image_analyst, "call_gemini_vision", return_value=fake_phase3):
+            res = image_analyst.analyze_property_images(
+                {"id": 110, "living_space": 81.2, "year_built": 1900, "description": "Maisonette mit Küche und Bad in Wattenscheid."},
+                image_urls=["https://example.com/kueche.jpg", "https://example.com/staging.jpg"],
+                full_description="Maisonette mit Küche und Bad in Wattenscheid.",
+                api_key="sk-dummy-key",
+            )
+
+        self.assertFalse(res["analyzed_photos"][0]["is_ai_generated"])
+        self.assertTrue(res["analyzed_photos"][1]["is_ai_generated"])
+        self.assertEqual(res["ai_generated_photos_count"], 1)
+        self.assertEqual(res["categories"]["kitchen"]["score"], 7.5)
+        self.assertEqual(res["categories"]["kitchen"]["cost"], 0.0)
+        self.assertFalse(
+            image_analyst.is_ai_generated_photo(
+                "🍳 Küche / EBK",
+                "Foto wirkt wie eine reale Aufnahme, keine KI-Visualisierung und kein Virtual Staging.",
+                [],
+            )
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -290,7 +290,11 @@ window.immoModalsModule = {
     if (/ki-visualisierung|virtual staging|ki-generiert|ai-generated/i.test(t)) return true;
     const d = String(photo.description || '').trim();
     const fStr = Array.isArray(photo.findings) ? photo.findings.join(' ') : '';
-    return /\b(?:ki[-\s]?generiert\w*|ai[-\s]?generated|ai[-\s]?generiert\w*|virtual\s*staging|virtuell\w*\s*(?:staging|möblier\w*|eingerichtet\w*|eingefügt\w*|visualisier\w*|küche\w*|einrichtung\w*)|digital\s*(?:möblier\w*|eingerichtet\w*|eingefügt\w*|bearbeitet\w*|staging)|home[\s-]?staging|einrichtungsbeispiel\w*|einrichtungsvorschlag|musterfoto\w*|symbolfoto\w*|symbolbild\w*|3d[-\s]?visualisierung\w*|ki[-\s]?visualisierung\w*|visualisierung\w*|fotomontage\w*|render(?:ing|s)?|retuschiert\w*|fiktiv\w*)\b/i.test(`${d} ${fStr}`);
+    const cleaned = `${d} ${fStr}`.replace(
+      /\b(?:kein(?:e[nmrs]?)?|nicht(?:\s+als)?|ohne)\s+(?:ein(?:e[nmrs]?)?\s+)?(?:virtual\s*staging|ki[-\s]?staging|staging[-\s]?foto\w*|ki[-\s]?visualisierung\w*|ki[-\s]?generiert\w*|ai[-\s]?generated|ai[-\s]?generiert\w*|fotomontage\w*|retuschiert\w*|einrichtungsbeispiel\w*|musterfoto\w*|symbolfoto\w*|symbolbild\w*|3d[-\s]?visualisierung\w*|visualisierung\w*)\b/gi,
+      ' '
+    );
+    return /\b(?:ki[-\s]?generiert\w*|ai[-\s]?generated|ai[-\s]?generiert\w*|virtual\s*staging|virtuell\w*\s*(?:staging|möblier\w*|eingerichtet\w*|eingefügt\w*|visualisier\w*|küche\w*|einrichtung\w*)|digital\s*(?:möblier\w*|eingerichtet\w*|eingefügt\w*|bearbeitet\w*|staging)|home[\s-]?staging|einrichtungsbeispiel\w*|einrichtungsvorschlag|musterfoto\w*|symbolfoto\w*|symbolbild\w*|3d[-\s]?visualisierung\w*|ki[-\s]?visualisierung\w*|visualisierung\w*|fotomontage\w*|render(?:ing|s)?|retuschiert\w*|fiktiv\w*)\b/i.test(cleaned);
   },
 
   refinePhotoTag(tag, description, findings, isBlueprint = false) {
