@@ -120,7 +120,7 @@
           </div>
           <div>
             <h3 class="text-base font-bold">Exposé per Link importieren</h3>
-            <p class="text-[11px] text-slate-500">Unterstützt Kleinanzeigen, ImmoScout24, Immowelt &amp; ZVG-Portal</p>
+            <p class="text-[11px] text-slate-500">Unterstützt Kleinanzeigen, ImmoScout24, Immowelt, KIP, ohne-makler.net &amp; ZVG-Portal</p>
           </div>
         </div>
         <button @click="urlImportModalOpen = false" class="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1">
@@ -131,7 +131,7 @@
       <form @submit.prevent="submitUrlImport()" class="space-y-4 text-xs">
         <div>
           <label class="block font-semibold mb-1 text-slate-700 dark:text-slate-300">Inserat-Link (URL):</label>
-          <input type="url" x-model="importUrlInput" required placeholder="https://www.kleinanzeigen.de/... oder https://www.immobilienscout24.de/expose/..." class="w-full px-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:ring-2 focus:ring-sky-500 font-mono text-xs">
+          <input type="url" x-model="importUrlInput" required placeholder="https://www.kleinanzeigen.de/... oder https://www.ohne-makler.net/immobilie/..." class="w-full px-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:ring-2 focus:ring-sky-500 font-mono text-xs">
         </div>
 
         <div class="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-1.5 text-slate-600 dark:text-slate-300">
@@ -287,9 +287,9 @@
             <div @click="openMainPhotoLightbox(selectedProperty)" class="md:col-span-1 relative rounded-xl overflow-hidden h-52 w-full shadow-sm cursor-pointer group border border-slate-200 dark:border-slate-700" title="Klicken zum Vergrößern">
               <img :src="selectedProperty.image_url" class="object-cover h-full w-full transition-transform duration-300 group-hover:scale-105">
               <div class="absolute inset-0 bg-slate-900/0 group-hover:bg-slate-900/30 transition-colors flex items-end justify-end p-2.5">
-                <span class="px-2.5 py-1 rounded-lg bg-slate-900/80 text-white text-[11px] font-semibold opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-1 shadow">
+                <span class="px-2.5 py-1 rounded-lg bg-slate-900/80 text-white text-[11px] font-semibold opacity-90 group-hover:opacity-100 transition-opacity flex items-center gap-1 shadow">
                   <i data-lucide="zoom-in" class="w-3.5 h-3.5"></i>
-                  <span>Großansicht</span>
+                  <span x-text="((Array.isArray(selectedProperty?.gallery_images) ? selectedProperty.gallery_images.length : 0) > 1) ? `Großansicht (${selectedProperty.gallery_images.length} Fotos)` : 'Großansicht'"></span>
                 </span>
               </div>
             </div>
@@ -407,8 +407,9 @@
                       <span class="text-[10px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-medium"
                             x-text="`✓ Alle Fotos analysiert (${selectedProperty.image_analysis.photos_analyzed_count || (selectedProperty.image_analysis.analyzed_photos || []).length} Bilder)`"></span>
                     </template>
-                    <template x-if="selectedProperty.image_analysis && selectedProperty.image_analysis.vision_skipped">
-                      <span class="text-[10px] px-2 py-0.5 rounded bg-slate-700 text-slate-300 border border-slate-600 font-medium">⏭️ Bilder-KI gespart (Kostensparmodus)</span>
+                    <template x-if="(selectedProperty.image_analysis && selectedProperty.image_analysis.vision_skipped) || (!selectedProperty.image_analysis && selectedProperty.ai_analysis && selectedProperty.ai_analysis.vision_gated_skip)">
+                      <span class="text-[10px] px-2 py-0.5 rounded bg-slate-700 text-slate-300 border border-slate-600 font-medium"
+                            :title="selectedProperty.ai_analysis?.vision_skip_reason || selectedProperty.image_analysis?.skip_reason || ''">⏭️ Bilder-KI gespart (Kostensparmodus)</span>
                     </template>
                   </div>
                 </div>
@@ -2490,7 +2491,7 @@
           </div>
           <div>
             <h3 class="font-bold text-base">Live-Suche über Portale</h3>
-            <p class="text-xs text-emerald-100">Durchsucht Kleinanzeigen, ImmoScout24, ZVG-Portal &amp; optional Immowelt</p>
+            <p class="text-xs text-emerald-100">Durchsucht Kleinanzeigen, ImmoScout24, KIP, ohne-makler.net, ZVG-Portal &amp; opt. Immowelt</p>
           </div>
         </div>
         <button @click="if (!isScraping) showScrapeModal = false" class="p-1 rounded-lg hover:bg-white/20 text-white transition-colors">

@@ -90,9 +90,9 @@
   <script src="/static/js/modules/map.js?v=2.6"></script>
   <script src="/static/js/modules/calculator.js?v=2.6"></script>
   <script src="/static/js/modules/alerts.js?v=2.6"></script>
-  <script src="/static/js/modules/modals.js?v=2.6"></script>
+  <script src="/static/js/modules/modals.js?v=2.7"></script>
   <!-- Alpine.js Core & Plugins -->
-  <script defer src="/static/js/app.js?v=2.6"></script>
+  <script defer src="/static/js/app.js?v=2.8"></script>
   <script defer src="https://unpkg.com/alpinejs@3.13.5/dist/cdn.min.js"></script>
 </head>
 <body class="bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-100 antialiased min-h-screen flex flex-col transition-colors duration-200" x-data="immoApp">
@@ -100,7 +100,7 @@
 
     <!-- TOP HEADER -->
   <header class="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 sticky top-0 z-40 shadow-sm transition-colors duration-200" x-data="{ mobileMenuOpen: false }">
-    <div class="w-full max-w-[1920px] mx-auto px-3 sm:px-6 lg:px-8 xl:px-10 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-4">
+    <div class="w-full max-w-[1920px] mx-auto px-3 sm:px-6 lg:px-8 xl:px-10 min-h-[3.5rem] sm:min-h-[4rem] py-2 flex items-center justify-between gap-2 sm:gap-4">
       
       <!-- Brand Logo -->
       <div class="flex items-center gap-2 sm:gap-3 shrink-0">
@@ -110,7 +110,7 @@
             <span class="font-bold text-lg sm:text-xl tracking-tight text-slate-900 dark:text-white">Immo<span class="text-sky-600 dark:text-sky-400">Metrica</span></span>
             <span class="text-[10px] sm:text-xs bg-sky-100 dark:bg-sky-950 text-sky-800 dark:text-sky-300 font-semibold px-1.5 sm:px-2 py-0.5 rounded-full border border-sky-200 dark:border-sky-800">Pro</span>
           </div>
-          <p class="text-xs text-slate-500 dark:text-slate-400 hidden lg:block">Suche über 4 Portale (Kleinanzeigen, ImmoScout24, Immowelt, ZVG) • Sprengnetter-Marktdaten • Live-Verfügbarkeitsprüfung</p>
+          <p class="text-xs text-slate-500 dark:text-slate-400 hidden lg:block whitespace-nowrap" title="Suche über 6 Portale (Kleinanzeigen, ImmoScout24, KIP, ohne-makler.net, ZVG, opt. Immowelt) • Sprengnetter-Marktdaten • Live-Verfügbarkeitsprüfung">6 Portale • Sprengnetter • Live-Check</p>
         </div>
       </div>
 
@@ -420,7 +420,7 @@
                   <i data-lucide="filter" class="w-3.5 h-3.5"></i>
                   <span>Filter</span>
                 </button>
-                <button @click="triggerLiveScrape(filters.q)" :disabled="isScraping" class="flex-1 sm:flex-none min-w-[115px] px-3 py-2 sm:py-1.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white text-xs font-bold rounded-lg shadow-sm flex items-center justify-center gap-1.5 transition-all whitespace-nowrap cursor-pointer" title="Neue Live-Deals über Portale (Kleinanzeigen, ImmoScout24, Immowelt) suchen & importieren">
+                <button @click="triggerLiveScrape(filters.q)" :disabled="isScraping" class="flex-1 sm:flex-none min-w-[115px] px-3 py-2 sm:py-1.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white text-xs font-bold rounded-lg shadow-sm flex items-center justify-center gap-1.5 transition-all whitespace-nowrap cursor-pointer" title="Neue Live-Deals über Portale (Kleinanzeigen, ImmoScout24, KIP, ohne-makler.net, ZVG, opt. Immowelt) suchen & importieren">
                   <span class="inline-flex items-center justify-center shrink-0" :class="isScraping ? 'animate-spin' : ''">
                     <i data-lucide="globe" class="w-3.5 h-3.5"></i>
                   </span>
@@ -1000,7 +1000,7 @@
                 <span x-show="!filters.q">Keine Immobilien für die aktuellen Filterkriterien gefunden</span>
               </h4>
               <p class="text-xs text-slate-500 dark:text-slate-400 max-w-lg mx-auto mt-1">
-                <span x-show="filters.q">Du kannst jetzt sofort live auf bis zu 4 Portalen (Kleinanzeigen, ImmoScout24, ZVG-Portal, ggf. Immowelt) nach frischen Angeboten für diesen Ort suchen und automatisch importieren lassen.</span>
+                <span x-show="filters.q">Du kannst jetzt sofort live auf bis zu 6 Portalen (Kleinanzeigen, ImmoScout24, KIP, ohne-makler.net, ZVG-Portal, ggf. Immowelt) nach frischen Angeboten für diesen Ort suchen und automatisch importieren lassen.</span>
                 <span x-show="!filters.q">Passe deine Filter an oder starte eine Live-Metasuche über Portale für eine beliebige deutsche Stadt.</span>
               </p>
             </div>
@@ -1843,7 +1843,7 @@
             <i data-lucide="info" class="w-3.5 h-3.5"></i>
             <span>System-Handbuch & Investoren-Guide</span>
           </div>
-          <h2 class="text-2xl sm:text-3xl font-extrabold tracking-tight">ImmoMetrica: Funktionsweise, 4 Portale & Sprengnetter</h2>
+          <h2 class="text-2xl sm:text-3xl font-extrabold tracking-tight">ImmoMetrica: Funktionsweise, 6 Portale & Sprengnetter</h2>
           <p class="text-sm text-slate-300 mt-2 leading-relaxed">
             Alles, was Du über unsere Datenquellen, die Sprengnetter-Marktwertprüfung, den AfA-Steuereffekt und den schnellen Workflow wissen musst – in kurzen, präzisen Schritten.
           </p>
@@ -1870,13 +1870,13 @@
               <i data-lucide="globe" class="w-5 h-5"></i>
             </div>
             <div>
-              <h3 class="text-base font-bold text-slate-900 dark:text-slate-100">Welche 3–4 Portale werden durchsucht?</h3>
+              <h3 class="text-base font-bold text-slate-900 dark:text-slate-100">Welche 5–6 Portale werden durchsucht?</h3>
               <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Alle direkt angebundenen Suchquellen auf einen Blick.</p>
             </div>
           </div>
 
           <p class="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-            ImmoMetrica durchsucht im Suchagenten und bei der Live-Suche aktuell bis zu <strong>4 konkrete Portale</strong> (plus Einzel-URL-Import):
+            ImmoMetrica durchsucht im Suchagenten und bei der Live-Suche aktuell bis zu <strong>6 konkrete Portale</strong> (plus Einzel-URL-Import):
           </p>
 
           <div class="space-y-3">
@@ -1912,11 +1912,31 @@
 
             <div class="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/70 text-xs">
               <div class="font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                <span class="w-2 h-2 rounded-full bg-cyan-500"></span>
+                <span>KIP – Kommunales Immobilienportal (Immer aktiv)</span>
+              </div>
+              <p class="text-slate-600 dark:text-slate-400 mt-1 leading-relaxed">
+                Bundesweite Immobilienbörse von Städten, Gemeinden und Landkreisen (<code>kip.net</code>) – inkl. kommunaler Grundstücke, Wohnungen &amp; Mehrfamilienhäuser.
+              </p>
+            </div>
+
+            <div class="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/70 text-xs">
+              <div class="font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                <span class="w-2 h-2 rounded-full bg-emerald-600"></span>
+                <span>ohne-makler.net (Immer aktiv · 0 % Provision)</span>
+              </div>
+              <p class="text-slate-600 dark:text-slate-400 mt-1 leading-relaxed">
+                Direktvermarktung durch Eigentümer ohne Käuferprovision – inkl. Detailtabellen, exakten Kartendaten, Hausgeld &amp; Mieteinnahmen.
+              </p>
+            </div>
+
+            <div class="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/70 text-xs">
+              <div class="font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
                 <span class="w-2 h-2 rounded-full bg-indigo-500"></span>
                 <span>Immowelt (Optional via ScraperAPI / Proxy)</span>
               </div>
               <p class="text-slate-600 dark:text-slate-400 mt-1 leading-relaxed">
-                Wird als 4. Portal automatisch mitdurchsucht, sobald ein gültiger ScraperAPI-/Proxy-Zugang mit Kontingent konfiguriert ist.
+                Wird als 6. Portal automatisch mitdurchsucht, sobald ein gültiger ScraperAPI-/Proxy-Zugang mit Kontingent konfiguriert ist.
               </p>
             </div>
           </div>
@@ -2148,7 +2168,7 @@
             <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
               <div class="p-3 border border-slate-200 dark:border-slate-800 rounded-lg bg-slate-50/50 dark:bg-slate-800/40">
                 <span class="font-bold text-sky-700 dark:text-sky-400 font-mono">search_deals</span>
-                <p class="text-slate-600 dark:text-slate-400 mt-1">Sucht live über die 3–4 angebundenen Portale (Kleinanzeigen, ImmoScout24, ZVG-Portal, opt. Immowelt) nach Rendite, Stadt, Unter-Marktwert und Cashflow-Kriterien.</p>
+                <p class="text-slate-600 dark:text-slate-400 mt-1">Sucht live über die 5–6 angebundenen Portale (Kleinanzeigen, ImmoScout24, KIP, ohne-makler.net, ZVG-Portal, opt. Immowelt) nach Rendite, Stadt, Unter-Marktwert und Cashflow-Kriterien.</p>
               </div>
               <div class="p-3 border border-slate-200 dark:border-slate-800 rounded-lg bg-slate-50/50 dark:bg-slate-800/40">
                 <span class="font-bold text-sky-700 dark:text-sky-400 font-mono">calculate_cashflow</span>
@@ -2882,7 +2902,7 @@
           </div>
           <div>
             <h3 class="text-base font-bold">Exposé per Link importieren</h3>
-            <p class="text-[11px] text-slate-500">Unterstützt Kleinanzeigen, ImmoScout24, Immowelt &amp; ZVG-Portal</p>
+            <p class="text-[11px] text-slate-500">Unterstützt Kleinanzeigen, ImmoScout24, Immowelt, KIP, ohne-makler.net &amp; ZVG-Portal</p>
           </div>
         </div>
         <button @click="urlImportModalOpen = false" class="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1">
@@ -2893,7 +2913,7 @@
       <form @submit.prevent="submitUrlImport()" class="space-y-4 text-xs">
         <div>
           <label class="block font-semibold mb-1 text-slate-700 dark:text-slate-300">Inserat-Link (URL):</label>
-          <input type="url" x-model="importUrlInput" required placeholder="https://www.kleinanzeigen.de/... oder https://www.immobilienscout24.de/expose/..." class="w-full px-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:ring-2 focus:ring-sky-500 font-mono text-xs">
+          <input type="url" x-model="importUrlInput" required placeholder="https://www.kleinanzeigen.de/... oder https://www.ohne-makler.net/immobilie/..." class="w-full px-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:ring-2 focus:ring-sky-500 font-mono text-xs">
         </div>
 
         <div class="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-1.5 text-slate-600 dark:text-slate-300">
@@ -3049,9 +3069,9 @@
             <div @click="openMainPhotoLightbox(selectedProperty)" class="md:col-span-1 relative rounded-xl overflow-hidden h-52 w-full shadow-sm cursor-pointer group border border-slate-200 dark:border-slate-700" title="Klicken zum Vergrößern">
               <img :src="selectedProperty.image_url" class="object-cover h-full w-full transition-transform duration-300 group-hover:scale-105">
               <div class="absolute inset-0 bg-slate-900/0 group-hover:bg-slate-900/30 transition-colors flex items-end justify-end p-2.5">
-                <span class="px-2.5 py-1 rounded-lg bg-slate-900/80 text-white text-[11px] font-semibold opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-1 shadow">
+                <span class="px-2.5 py-1 rounded-lg bg-slate-900/80 text-white text-[11px] font-semibold opacity-90 group-hover:opacity-100 transition-opacity flex items-center gap-1 shadow">
                   <i data-lucide="zoom-in" class="w-3.5 h-3.5"></i>
-                  <span>Großansicht</span>
+                  <span x-text="((Array.isArray(selectedProperty?.gallery_images) ? selectedProperty.gallery_images.length : 0) > 1) ? `Großansicht (${selectedProperty.gallery_images.length} Fotos)` : 'Großansicht'"></span>
                 </span>
               </div>
             </div>
@@ -3169,8 +3189,9 @@
                       <span class="text-[10px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-medium"
                             x-text="`✓ Alle Fotos analysiert (${selectedProperty.image_analysis.photos_analyzed_count || (selectedProperty.image_analysis.analyzed_photos || []).length} Bilder)`"></span>
                     </template>
-                    <template x-if="selectedProperty.image_analysis && selectedProperty.image_analysis.vision_skipped">
-                      <span class="text-[10px] px-2 py-0.5 rounded bg-slate-700 text-slate-300 border border-slate-600 font-medium">⏭️ Bilder-KI gespart (Kostensparmodus)</span>
+                    <template x-if="(selectedProperty.image_analysis && selectedProperty.image_analysis.vision_skipped) || (!selectedProperty.image_analysis && selectedProperty.ai_analysis && selectedProperty.ai_analysis.vision_gated_skip)">
+                      <span class="text-[10px] px-2 py-0.5 rounded bg-slate-700 text-slate-300 border border-slate-600 font-medium"
+                            :title="selectedProperty.ai_analysis?.vision_skip_reason || selectedProperty.image_analysis?.skip_reason || ''">⏭️ Bilder-KI gespart (Kostensparmodus)</span>
                     </template>
                   </div>
                 </div>
@@ -4237,7 +4258,7 @@
                                 <span>🚿</span> Bad & Sanitär
                               </span>
                               <span class="px-1.5 py-0.2 rounded text-[10px] font-bold font-mono shrink-0"
-                                    :class="(selectedProperty.image_analysis.categories?.bathroom?.score ?? 0) >= 7.5 ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300' : 'bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300'"
+                                    :class="categoryBadgeClass(selectedProperty.image_analysis.categories?.bathroom?.score)"
                                     x-text="`${selectedProperty.image_analysis.categories?.bathroom?.score ?? '-'} / 10`">
                               </span>
                             </div>
@@ -4263,7 +4284,7 @@
                                 <span>🍳</span> Küche & EBK
                               </span>
                               <span class="px-1.5 py-0.2 rounded text-[10px] font-bold font-mono shrink-0"
-                                    :class="(selectedProperty.image_analysis.categories?.kitchen?.score ?? 0) >= 7.5 ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300' : 'bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300'"
+                                    :class="categoryBadgeClass(selectedProperty.image_analysis.categories?.kitchen?.score)"
                                     x-text="`${selectedProperty.image_analysis.categories?.kitchen?.score ?? '-'} / 10`">
                               </span>
                             </div>
@@ -4289,7 +4310,7 @@
                                 <span>🪵</span> Böden & Beläge
                               </span>
                               <span class="px-1.5 py-0.2 rounded text-[10px] font-bold font-mono shrink-0"
-                                    :class="(selectedProperty.image_analysis.categories?.flooring?.score ?? 0) >= 7.5 ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300' : 'bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300'"
+                                    :class="categoryBadgeClass(selectedProperty.image_analysis.categories?.flooring?.score)"
                                     x-text="`${selectedProperty.image_analysis.categories?.flooring?.score ?? '-'} / 10`">
                               </span>
                             </div>
@@ -4315,7 +4336,7 @@
                                 <span>🪟</span> Fenster & Dämmung
                               </span>
                               <span class="px-1.5 py-0.2 rounded text-[10px] font-bold font-mono shrink-0"
-                                    :class="(selectedProperty.image_analysis.categories?.windows?.score ?? 0) >= 7.5 ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300' : 'bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300'"
+                                    :class="categoryBadgeClass(selectedProperty.image_analysis.categories?.windows?.score)"
                                     x-text="`${selectedProperty.image_analysis.categories?.windows?.score ?? '-'} / 10`">
                               </span>
                             </div>
@@ -4341,7 +4362,7 @@
                                 <span>⚡</span> Elektrik & Heizung
                               </span>
                               <span class="px-1.5 py-0.2 rounded text-[10px] font-bold font-mono shrink-0"
-                                    :class="(selectedProperty.image_analysis.categories?.heating_electrics?.score ?? 0) >= 7.5 ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300' : 'bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300'"
+                                    :class="categoryBadgeClass(selectedProperty.image_analysis.categories?.heating_electrics?.score)"
                                     x-text="`${selectedProperty.image_analysis.categories?.heating_electrics?.score ?? '-'} / 10`">
                               </span>
                             </div>
@@ -4367,7 +4388,7 @@
                                 <span>🧱</span> Wände & Bausubstanz
                               </span>
                               <span class="px-1.5 py-0.2 rounded text-[10px] font-bold font-mono shrink-0"
-                                    :class="(selectedProperty.image_analysis.categories?.walls_substance?.score ?? 0) >= 7.5 ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300' : 'bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300'"
+                                    :class="categoryBadgeClass(selectedProperty.image_analysis.categories?.walls_substance?.score)"
                                     x-text="`${selectedProperty.image_analysis.categories?.walls_substance?.score ?? '-'} / 10`">
                               </span>
                             </div>
@@ -4454,7 +4475,7 @@
                                 <div class="space-y-1 flex-1 min-w-0">
                                   <div class="flex flex-wrap items-center gap-1.5">
                                     <span class="font-bold text-slate-800 dark:text-slate-200 break-words" x-text="vItem.title"></span>
-                                    <span class="text-[9px] px-1.5 py-0.5 rounded font-semibold bg-sky-100 dark:bg-sky-950 text-sky-800 dark:text-sky-300" x-text="vItem.category"></span>
+                                    <span class="text-[9px] px-1.5 py-0.5 rounded font-semibold bg-sky-100 dark:bg-sky-950 text-sky-800 dark:text-sky-300" x-text="formatCapexCategory(vItem.category)"></span>
                                     <template x-if="vItem.photo_indices && vItem.photo_indices.length">
                                       <template x-for="pIdx in vItem.photo_indices" :key="pIdx">
                                         <button type="button" @click.stop="openPhotoByNumber(pIdx)"
@@ -5252,7 +5273,7 @@
           </div>
           <div>
             <h3 class="font-bold text-base">Live-Suche über Portale</h3>
-            <p class="text-xs text-emerald-100">Durchsucht Kleinanzeigen, ImmoScout24, ZVG-Portal &amp; optional Immowelt</p>
+            <p class="text-xs text-emerald-100">Durchsucht Kleinanzeigen, ImmoScout24, KIP, ohne-makler.net, ZVG-Portal &amp; opt. Immowelt</p>
           </div>
         </div>
         <button @click="if (!isScraping) showScrapeModal = false" class="p-1 rounded-lg hover:bg-white/20 text-white transition-colors">

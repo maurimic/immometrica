@@ -95,6 +95,26 @@ def extract_gallery_images(portal_url: str, source_portal: str = "", fallback_im
         except Exception as e:
             logger.warning(f"Failed to extract ImmoScout24 gallery from {portal_url}: {e}")
 
+    # If portal is KIP (kip.net), extract live gallery
+    elif portal_url and ("kip.net" in portal_url.lower() or source_portal.lower() == "kip"):
+        try:
+            from app.scrapers.kip import fetch_kip_expose
+            kip_data = fetch_kip_expose(portal_url)
+            if kip_data.get("images"):
+                images.extend(kip_data["images"])
+        except Exception as e:
+            logger.warning(f"Failed to extract KIP gallery from {portal_url}: {e}")
+
+    # If portal is ohne-makler.net, extract HD gallery
+    elif portal_url and ("ohne-makler.net" in portal_url.lower() or "ohne-makler" in source_portal.lower()):
+        try:
+            from app.scrapers.ohne_makler import fetch_ohne_makler_expose
+            om_data = fetch_ohne_makler_expose(portal_url)
+            if om_data.get("images"):
+                images.extend(om_data["images"])
+        except Exception as e:
+            logger.warning(f"Failed to extract ohne-makler.net gallery from {portal_url}: {e}")
+
     # If portal is Kleinanzeigen and URL is available, scrape live gallery
     elif portal_url and ("kleinanzeigen" in portal_url.lower() or "kleinanzeigen" in source_portal.lower()):
         try:
@@ -1488,14 +1508,18 @@ def analyze_property_images(
     api_key: Optional[str] = None,
     metrics: Optional[Dict[str, Any]] = None,
     deep_analysis: bool = True,
+    force_vision: bool = False,
 ) -> Dict[str, Any]:
     """
     Vollständige KI-Bilder- und visuelle Zustandsanalyse aller Exposé-Bilder.
-    Prüft vorab should_run_vision_ai (Kostensparmodus für unrentable Deals) und analysiert
-    bei prüfwürdigen Deals ausnahmslos alle verfügbaren Galeriebilder vollständig.
+    Prüft vorab should_run_vision_ai (Kostensparmodus für unrentable Deals, außer bei force_vision=True)
+    und analysiert bei prüfwürdigen Deals ausnahmslos alle verfügbaren Galeriebilder vollständig.
     """
-    # 0. Smart Vision Gate (Kosten-Minimierung)
-    should_run, skip_reason = should_run_vision_ai(property_data, metrics=metrics, full_description=full_description)
+    # 0. Smart Vision Gate (Kosten-Minimierung — bei expliziter Nutzer-Anfrage übersprungen)
+    if not force_vision:
+        should_run, skip_reason = should_run_vision_ai(property_data, metrics=metrics, full_description=full_description)
+    else:
+        should_run, skip_reason = True, "Manuell durch Nutzer angefordert"
     if not should_run:
         logger.info(f"Vision AI skipped for property {property_data.get('id')}: {skip_reason}")
         return {

@@ -21,7 +21,7 @@
                   <i data-lucide="filter" class="w-3.5 h-3.5"></i>
                   <span>Filter</span>
                 </button>
-                <button @click="triggerLiveScrape(filters.q)" :disabled="isScraping" class="flex-1 sm:flex-none min-w-[115px] px-3 py-2 sm:py-1.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white text-xs font-bold rounded-lg shadow-sm flex items-center justify-center gap-1.5 transition-all whitespace-nowrap cursor-pointer" title="Neue Live-Deals über Portale (Kleinanzeigen, ImmoScout24, Immowelt) suchen & importieren">
+                <button @click="triggerLiveScrape(filters.q)" :disabled="isScraping" class="flex-1 sm:flex-none min-w-[115px] px-3 py-2 sm:py-1.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white text-xs font-bold rounded-lg shadow-sm flex items-center justify-center gap-1.5 transition-all whitespace-nowrap cursor-pointer" title="Neue Live-Deals über Portale (Kleinanzeigen, ImmoScout24, KIP, ohne-makler.net, ZVG, opt. Immowelt) suchen & importieren">
                   <span class="inline-flex items-center justify-center shrink-0" :class="isScraping ? 'animate-spin' : ''">
                     <i data-lucide="globe" class="w-3.5 h-3.5"></i>
                   </span>
@@ -601,7 +601,7 @@
                 <span x-show="!filters.q">Keine Immobilien für die aktuellen Filterkriterien gefunden</span>
               </h4>
               <p class="text-xs text-slate-500 dark:text-slate-400 max-w-lg mx-auto mt-1">
-                <span x-show="filters.q">Du kannst jetzt sofort live auf bis zu 4 Portalen (Kleinanzeigen, ImmoScout24, ZVG-Portal, ggf. Immowelt) nach frischen Angeboten für diesen Ort suchen und automatisch importieren lassen.</span>
+                <span x-show="filters.q">Du kannst jetzt sofort live auf bis zu 6 Portalen (Kleinanzeigen, ImmoScout24, KIP, ohne-makler.net, ZVG-Portal, ggf. Immowelt) nach frischen Angeboten für diesen Ort suchen und automatisch importieren lassen.</span>
                 <span x-show="!filters.q">Passe deine Filter an oder starte eine Live-Metasuche über Portale für eine beliebige deutsche Stadt.</span>
               </p>
             </div>

@@ -15,18 +15,18 @@ from app.database import get_system_setting
 _MODEL_CHAINS: Dict[str, Dict[bool, Dict[str, List[str]]]] = {
     "text": {
         False: {
-            "oneprovider": ["deepseek-v4-flash-vision-exp", "deepseek-v4.1-flash", "qwen3.8-flash", "claude-haiku-5-5", "gpt-6-luna"],
+            "oneprovider": ["claude-haiku-5-5", "qwen3.8-flash", "gpt-6-luna", "deepseek-v4.1-flash", "deepseek-v4-flash-vision-exp"],
             "gemini": ["gemini-flash-lite-latest", "gemini-3.5-flash-lite", "gemini-flash-latest"],
             "openai": ["gpt-4o-mini"],
         },
         True: {
             "oneprovider": [
-                "deepseek-v4-flash-vision-exp",
-                "deepseek-v4.1-flash",
+                "gpt-6-luna",
+                "claude-haiku-5-5",
                 "qwen3.8-max",
+                "qwen3.8-flash",
+                "deepseek-v4.1-flash",
                 "gemini-3.8-flash",
-                "gpt-6.1-terra",
-                "gemini-4-hydrogen",
             ],
             "gemini": ["gemini-3.8-flash", "gemini-flash-latest", "gemini-3.5-flash-lite", "gemini-flash-lite-latest"],
             "openai": ["gpt-4o", "gpt-4o-mini"],
@@ -34,17 +34,17 @@ _MODEL_CHAINS: Dict[str, Dict[bool, Dict[str, List[str]]]] = {
     },
     "vision": {
         False: {
-            "oneprovider": ["deepseek-v4-flash-vision-exp", "qwen3.8-flash", "deepseek-v4.1-flash", "claude-haiku-5-5", "gpt-6-luna"],
+            "oneprovider": ["claude-haiku-5-5", "qwen3.8-flash", "gpt-6-luna", "qwen3.8-max", "deepseek-v4-flash-vision-exp"],
             "gemini": ["gemini-flash-latest", "gemini-flash-lite-latest", "gemini-3.5-flash-lite"],
         },
         True: {
             "oneprovider": [
-                "deepseek-v4-flash-vision-exp",
                 "qwen3.8-max",
+                "claude-haiku-5-5",
+                "gpt-6-luna",
                 "qwen3.8-flash",
                 "gemini-3.8-flash",
-                "gpt-6.1-terra",
-                "gemini-4-hydrogen",
+                "deepseek-v4-flash-vision-exp",
             ],
             "gemini": ["gemini-3.8-flash", "gemini-flash-latest", "gemini-3.5-flash-lite", "gemini-flash-lite-latest"],
         },

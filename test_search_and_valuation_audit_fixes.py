@@ -597,6 +597,9 @@ class TestSearchAndValuationAuditFixes(unittest.TestCase):
         # 6. Canary fallback passes single-category single-page limit
         with patch("app.scrapers.kleinanzeigen.scrape_kleinanzeigen_deals", return_value=[]), \
              patch("app.scrapers.immoscout.search_immoscout_deals", return_value=[]), \
+             patch("app.scrapers.kip.search_kip_deals", return_value=[]), \
+             patch("app.scrapers.ohne_makler.search_ohne_makler_deals", return_value=[]), \
+             patch("app.scrapers.zvg.search_zvg_deals", return_value=[]), \
              patch("app.scrapers.immowelt.fetch_immowelt_expose", return_value={"success": False, "status_code": 403, "error": "Blocked"}), \
              patch("app.scrapers.immowelt.search_immowelt_deals", return_value=[{"purchase_price": 150000, "living_space": 60}]) as mock_can_iw, \
              patch.dict(os.environ, {"TESTING": "0"}), \

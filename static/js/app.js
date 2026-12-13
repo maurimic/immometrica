@@ -381,7 +381,15 @@ document.addEventListener('alpine:init', () => {
 
     portalHealthTooltip() {
       if (this.canaryChecking) return 'Canary-Check läuft...';
-      const base = 'Portal-Health-Status: Kleinanzeigen, ImmoScout24 & Immowelt. Klicken für Live-Prüfung';
+      const portalsMap = (this.portalHealth && this.portalHealth.portals) ? this.portalHealth.portals : null;
+      const portalSummary = portalsMap
+        ? Object.entries(portalsMap).map(([name, info]) => {
+            const st = (info && info.status) || 'unknown';
+            const tag = st === 'healthy' ? 'OK' : (st === 'unknown' ? '?' : st.toUpperCase());
+            return `${name}: ${tag}`;
+          }).join(' • ')
+        : 'Kleinanzeigen, ImmoScout24, Immowelt, KIP, ohne-makler.net & ZVG-Portal';
+      const base = `Portal-Health-Status (${portalSummary}). Klicken für Live-Prüfung`;
       const q = this.portalHealth && this.portalHealth.scraper_quota;
       if (q && q.checked && q.message) {
         return `${base} | ${q.message}`;
@@ -393,7 +401,7 @@ document.addEventListener('alpine:init', () => {
       if (this.canaryChecking) return;
       this.canaryChecking = true;
       if (interactive) {
-        this.showToast('Canary-Prüfung aller Portale (Kleinanzeigen, ImmoScout24, Immowelt) & API-Kontingent läuft...', 'info');
+        this.showToast('Canary-Prüfung aller 6 Portale (Kleinanzeigen, ImmoScout24, Immowelt, KIP, ohne-makler.net, ZVG) & API-Kontingent läuft...', 'info');
       }
       try {
         const resp = await fetch('/api/portal-health/check', { method: 'POST' });
@@ -412,9 +420,11 @@ document.addEventListener('alpine:init', () => {
                 ? ' | Immowelt API: 0 Abrufe übrig (Kontingent erschöpft)'
                 : ` | Immowelt API: ca. ${q.remaining_calls_display} Abrufe (${q.credits_left} Credits) übrig`)
             : '';
+          const portalNames = Object.keys(data.portals || {});
+          const portalCount = portalNames.length || 6;
           if (interactive) {
             if (data.overall === 'healthy') {
-              this.showToast(`Alle 3 Portale (Kleinanzeigen, ImmoScout24, Immowelt) sind voll erreichbar!${quotaSuffix}`, 'success');
+              this.showToast(`Alle ${portalCount} Portale (${portalNames.join(', ')}) sind voll erreichbar!${quotaSuffix}`, 'success');
             } else {
               this.showToast(`Portal-Einschränkung erkannt (${data.overall}): ${data.alert_message}`, 'warning');
             }
@@ -484,7 +494,7 @@ document.addEventListener('alpine:init', () => {
       const yieldInfo = payload.min_yield ? ` (≥ ${payload.min_yield}% Rendite)` : '';
       this.scrapeStatusMsg = this.filters.foreclosure_only
         ? `Durchsuche ZVG-Portal (Zwangsversteigerungen) in ${cityToScrape}${yieldInfo}...`
-        : `Durchsuche Live-Portale (Kleinanzeigen, ImmoScout24, ZVG-Portal) nach passenden Angeboten in ${cityToScrape}${yieldInfo}...`;
+        : `Durchsuche Live-Portale (Kleinanzeigen, ImmoScout24, KIP, ohne-makler.net, ZVG-Portal) nach passenden Angeboten in ${cityToScrape}${yieldInfo}...`;
 
       try {
         const res = this.handleAuthResponse(await fetch('/api/properties/live-scrape', {
@@ -543,6 +553,10 @@ document.addEventListener('alpine:init', () => {
         return 'bg-teal-50 dark:bg-teal-950/80 text-teal-700 dark:text-teal-300 border-teal-200 dark:border-teal-800 hover:bg-teal-100';
       } else if (p.includes('zvg')) {
         return 'bg-purple-50 dark:bg-purple-950/80 text-purple-800 dark:text-purple-300 border-purple-200 dark:border-purple-800 hover:bg-purple-100';
+      } else if (p.includes('kip')) {
+        return 'bg-cyan-50 dark:bg-cyan-950/80 text-cyan-800 dark:text-cyan-300 border-cyan-200 dark:border-cyan-800 hover:bg-cyan-100';
+      } else if (p.includes('ohne-makler') || p.includes('ohnemakler')) {
+        return 'bg-emerald-50 dark:bg-emerald-950/80 text-emerald-800 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100';
       } else if (p.includes('kleinanzeigen')) {
         return 'bg-amber-50 dark:bg-amber-950/80 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800 hover:bg-amber-100';
       }

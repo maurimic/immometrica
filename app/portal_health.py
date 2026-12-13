@@ -1,6 +1,7 @@
 """
 Portal Health & Canary Monitoring Engine for ImmoMetrica.
-Periodically verifies scraper and portal availability across Kleinanzeigen, ImmoScout24, and Immowelt.
+Periodically verifies scraper and portal availability across all 6 active portals:
+Kleinanzeigen, ImmoScout24, Immowelt, KIP, ohne-makler.net, and ZVG-Portal.
 Triggers immediate Telegram alerts and surfaces startpage notification banners upon portal layout changes or failures.
 """
 
@@ -9,14 +10,24 @@ import time
 import json
 import logging
 import requests
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from app.datetime_utils import get_berlin_now, get_berlin_now_str
-from typing import Dict, Any, List, Optional
+from typing import Callable, Dict, Any, List, Optional
 
 from app.database import get_system_setting, set_system_setting
 from app.telegram_notifier import send_system_telegram_alert, sanitize_error_message
 
 logger = logging.getLogger("immometrica.portal_health")
+
+KNOWN_CANARY_PORTALS = (
+    "Kleinanzeigen",
+    "ImmoScout24",
+    "Immowelt",
+    "KIP",
+    "ohne-makler.net",
+    "ZVG-Portal",
+)
 
 # Standard test URL for Immowelt
 IMMOWELT_TEST_URL = "https://www.immowelt.de/expose/461cd070-709d-40a9-9dc4-55fcc8111e86"
@@ -197,107 +208,73 @@ def check_scraper_api_quota(allow_in_testing: bool = False) -> Dict[str, Any]:
         return base_info
 
 
-def run_canary_checks(force_notify: bool = False) -> Dict[str, Any]:
+def _run_search_canary(
+    portal_name: str,
+    fetch_fn: Callable[[], List[Dict[str, Any]]],
+    target_url: str,
+    now_iso: str,
+    degraded_msg: str,
+    error_prefix: str,
+    reset_fn: Optional[Callable[[], None]] = None,
+    require_living_space: bool = True,
+) -> Dict[str, Any]:
     """
-    Executes live verification tests across all portals.
-    Checks whether listings, prices, living spaces, and cities are accurately extracted.
-    Saves results to SQLite system_settings and dispatches Telegram alerts if degraded.
+    Executes a retried live search canary probe for a portal scraper and validates extracted fields.
+    Resets portal in-memory caches outside TESTING mode so every check hits live portal responses.
     """
-    results: Dict[str, Dict[str, Any]] = {}
-    now_iso = get_berlin_now_str("%Y-%m-%d %H:%M:%S")
-    scraper_quota = check_scraper_api_quota()
-
-    # 1. Kleinanzeigen Check
     t0 = time.time()
+    is_testing = os.getenv("TESTING") == "1"
     try:
-        from app.scrapers.kleinanzeigen import scrape_kleinanzeigen_deals
-        valid_deals = []
+        valid_deals: List[Dict[str, Any]] = []
         for attempt in range(2):
             try:
-                ka_deals = scrape_kleinanzeigen_deals(city="Dortmund", max_results=3)
-                valid_deals = [d for d in ka_deals if float(d.get("purchase_price") or 0) > 0 and float(d.get("living_space") or 0) > 0]
+                if reset_fn and not is_testing:
+                    reset_fn()
+                deals = fetch_fn() or []
+                valid_deals = [
+                    d for d in deals
+                    if float(d.get("purchase_price") or 0) > 0
+                    and (float(d.get("living_space") or 0) > 0 if require_living_space else bool(d.get("portal_url") or d.get("title")))
+                ]
                 if valid_deals:
                     break
             except Exception:
-                pass
+                if attempt == 1:
+                    raise
             if attempt == 0:
-                time.sleep(1.5)
+                time.sleep(0.05 if is_testing else 1.5)
 
         elapsed = round(time.time() - t0, 2)
         if valid_deals:
-            results["Kleinanzeigen"] = {
+            return {
                 "status": "healthy",
                 "status_code": 200,
                 "latency_s": elapsed,
-                "message": f"{len(valid_deals)} Inserate erfolgreich mit Kaufpreis und Wohnfläche verifiziert.",
-                "target_url": "https://www.kleinanzeigen.de/s-wohnung-kaufen/dortmund/c196l1099",
-                "last_checked_at": now_iso
+                "message": f"{len(valid_deals)} Inserate erfolgreich verifiziert.",
+                "target_url": target_url,
+                "last_checked_at": now_iso,
             }
-        else:
-            results["Kleinanzeigen"] = {
-                "status": "degraded",
-                "status_code": 200,
-                "latency_s": elapsed,
-                "message": "Suchlauf lieferte keine Inserate mit gültigem Preis und m² (Formatänderung vermutet).",
-                "target_url": "https://www.kleinanzeigen.de/s-wohnung-kaufen/dortmund/c196l1099",
-                "last_checked_at": now_iso
-            }
+        return {
+            "status": "degraded",
+            "status_code": 200,
+            "latency_s": elapsed,
+            "message": degraded_msg,
+            "target_url": target_url,
+            "last_checked_at": now_iso,
+        }
     except Exception as e:
-        results["Kleinanzeigen"] = {
+        return {
             "status": "critical",
             "status_code": 500,
             "latency_s": round(time.time() - t0, 2),
-            "message": f"Verbindungs- oder Parser-Fehler: {str(e)}",
-            "target_url": "https://www.kleinanzeigen.de/s-wohnung-kaufen/dortmund/c196l1099",
-            "last_checked_at": now_iso
+            "message": f"{error_prefix}: {str(e)}",
+            "target_url": target_url,
+            "last_checked_at": now_iso,
         }
 
-    # 2. ImmoScout24 Check
-    t0 = time.time()
-    try:
-        from app.scrapers.immoscout import search_immoscout_deals
-        valid_is = []
-        for attempt in range(2):
-            try:
-                is_deals = search_immoscout_deals(city="Dortmund", max_results=3)
-                valid_is = [d for d in is_deals if float(d.get("purchase_price") or 0) > 0 and float(d.get("living_space") or 0) > 0]
-                if valid_is:
-                    break
-            except Exception:
-                pass
-            if attempt == 0:
-                time.sleep(1.5)
 
-        elapsed = round(time.time() - t0, 2)
-        if valid_is:
-            results["ImmoScout24"] = {
-                "status": "healthy",
-                "status_code": 200,
-                "latency_s": elapsed,
-                "message": f"{len(valid_is)} Inserate erfolgreich verifiziert.",
-                "target_url": "https://www.immobilienscout24.de/Suche/de/nordrhein-westfalen/dortmund/wohnung-kaufen",
-                "last_checked_at": now_iso
-            }
-        else:
-            results["ImmoScout24"] = {
-                "status": "degraded",
-                "status_code": 200,
-                "latency_s": elapsed,
-                "message": "ImmoScout24 lieferte keine parsebaren Angebote (API oder Layout geändert).",
-                "target_url": "https://www.immobilienscout24.de/Suche/de/nordrhein-westfalen/dortmund/wohnung-kaufen",
-                "last_checked_at": now_iso
-            }
-    except Exception as e:
-        results["ImmoScout24"] = {
-            "status": "critical",
-            "status_code": 500,
-            "latency_s": round(time.time() - t0, 2),
-            "message": f"ImmoScout-Fehler: {str(e)}",
-            "target_url": "https://www.immobilienscout24.de/Suche/de/nordrhein-westfalen/dortmund/wohnung-kaufen",
-            "last_checked_at": now_iso
-        }
-
-    # 3. Immowelt Check
+def _check_immowelt_canary(now_iso: str, scraper_quota: Dict[str, Any]) -> Dict[str, Any]:
+    """Runs the dedicated Immowelt expose/search canary check with ScraperAPI quota diagnostics."""
     t0 = time.time()
     try:
         from app.scrapers.immowelt import fetch_immowelt_expose, search_immowelt_deals
@@ -317,7 +294,7 @@ def run_canary_checks(force_notify: bool = False) -> Dict[str, Any]:
             except Exception:
                 pass
             if attempt == 0:
-                time.sleep(1.5)
+                time.sleep(0.05 if os.getenv("TESTING") == "1" else 1.5)
 
         quota_suffix = (
             f" | API-Kontingent: {scraper_quota['remaining_calls_display']} Abrufe übrig"
@@ -326,7 +303,7 @@ def run_canary_checks(force_notify: bool = False) -> Dict[str, Any]:
         )
         elapsed = round(time.time() - t0, 2)
         if iw_res and iw_res.get("success") and float(iw_res.get("price") or 0) > 0 and float(iw_res.get("living_space") or 0) > 0:
-            results["Immowelt"] = {
+            return {
                 "status": "healthy",
                 "status_code": 200,
                 "latency_s": elapsed,
@@ -337,91 +314,91 @@ def run_canary_checks(force_notify: bool = False) -> Dict[str, Any]:
                 "quota_exhausted": False,
                 "remaining_api_calls": scraper_quota.get("remaining_calls_display")
             }
-        else:
-            st = iw_res.get("status_code", 400) if iw_res else 400
-            err = iw_res.get("error") if iw_res else "Kaufpreis oder Wohnfläche konnten nicht extrahiert werden."
-            level = "degraded" if st in [403, 429] else "critical"
-            gateway_quota_hit = bool(iw_res and iw_res.get("quota_exhausted"))
 
-            # If it failed due to a bot-block (403), rate-limit (429) or dead URL (404/500), verify via single-page ETW search
-            fallback_success = False
-            if st in [403, 404, 429, 500, 502, 503] and os.getenv("TESTING") != "1" and not gateway_quota_hit:
-                try:
-                    fallback_deals = search_immowelt_deals(
-                        city="Dortmund",
-                        max_results=3,
-                        property_type="Eigentumswohnung",
-                        max_pages=1,
-                    )
-                    valid_fallback = [d for d in fallback_deals if float(d.get("purchase_price") or 0) > 0 and float(d.get("living_space") or 0) > 0]
-                    if valid_fallback:
-                        fallback_success = True
-                        results["Immowelt"] = {
-                            "status": "healthy",
-                            "status_code": 200,
-                            "latency_s": round(time.time() - t0, 2),
-                            "message": f"Suchlauf verifiziert ({len(valid_fallback)} Angebote intakt; Test-Exposé URL temporär nicht erreichbar).{quota_suffix}",
-                            "target_url": IMMOWELT_TEST_URL,
-                            "last_checked_at": now_iso,
-                            "failure_cause": None,
-                            "quota_exhausted": False,
-                            "remaining_api_calls": scraper_quota.get("remaining_calls_display")
-                        }
-                except Exception:
-                    pass
+        st = iw_res.get("status_code", 400) if iw_res else 400
+        err = iw_res.get("error") if iw_res else "Kaufpreis oder Wohnfläche konnten nicht extrahiert werden."
+        level = "degraded" if st in [403, 429] else "critical"
+        gateway_quota_hit = bool(iw_res and iw_res.get("quota_exhausted"))
 
-            if not fallback_success:
-                account_quota_exhausted = bool(scraper_quota.get("checked") and scraper_quota.get("quota_exhausted"))
-                is_quota_failure = gateway_quota_hit or (
-                    account_quota_exhausted and st in (401, 402, 403, 429, 500, 502, 503)
+        # If it failed due to a bot-block (403), rate-limit (429) or dead URL (404/500), verify via single-page ETW search
+        fallback_success = False
+        if st in [403, 404, 429, 500, 502, 503] and os.getenv("TESTING") != "1" and not gateway_quota_hit:
+            try:
+                fallback_deals = search_immowelt_deals(
+                    city="Dortmund",
+                    max_results=3,
+                    property_type="Eigentumswohnung",
+                    max_pages=1,
                 )
-                if is_quota_failure:
-                    failure_cause = "quota_exhausted"
-                    if scraper_quota.get("checked"):
-                        reset_hint = (
-                            f", Reset am {scraper_quota['next_billing_date_de']}"
-                            if scraper_quota.get("next_billing_date_de")
-                            else ""
-                        )
-                        err = (
-                            f"Immowelt nicht erreichbar (HTTP {st} Bot-Schutz/Gateway): Ursache ist das aufgebrauchte ScraperAPI-Kontingent "
-                            f"(0 Immowelt-API-Abrufe / {_fmt_de_int(scraper_quota.get('credits_left'))} Credits übrig, "
-                            f"Verbrauch {_fmt_de_int(scraper_quota.get('request_count'))}/{_fmt_de_int(scraper_quota.get('request_limit'))}{reset_hint}) "
-                            f"— kein Portal-Layout-Fehler."
-                        )
-                    else:
-                        err = (
-                            f"Immowelt nicht erreichbar (HTTP {st}): Ursache ist das erschöpfte ScraperAPI-Kontingent "
-                            f"(0 Credits / API-Limit erreicht) — kein Portal-Layout-Fehler."
-                        )
-                elif st in (403, 429):
-                    failure_cause = "bot_protection"
-                    if scraper_quota.get("checked"):
-                        err = (
-                            f"{err} (ScraperAPI-Kontingent nicht schuld: noch {scraper_quota['remaining_calls_display']} "
-                            f"Abrufe / {_fmt_de_int(scraper_quota.get('credits_left'))} Credits übrig)"
-                        )
-                else:
-                    failure_cause = "portal_or_layout_error"
-                    if scraper_quota.get("checked"):
-                        err = (
-                            f"{err} (ScraperAPI-Kontingent OK: noch {scraper_quota['remaining_calls_display']} "
-                            f"Abrufe / {_fmt_de_int(scraper_quota.get('credits_left'))} Credits übrig → Portal-/Layout-Ursache)"
-                        )
+                valid_fallback = [d for d in fallback_deals if float(d.get("purchase_price") or 0) > 0 and float(d.get("living_space") or 0) > 0]
+                if valid_fallback:
+                    fallback_success = True
+                    return {
+                        "status": "healthy",
+                        "status_code": 200,
+                        "latency_s": round(time.time() - t0, 2),
+                        "message": f"Suchlauf verifiziert ({len(valid_fallback)} Angebote intakt; Test-Exposé URL temporär nicht erreichbar).{quota_suffix}",
+                        "target_url": IMMOWELT_TEST_URL,
+                        "last_checked_at": now_iso,
+                        "failure_cause": None,
+                        "quota_exhausted": False,
+                        "remaining_api_calls": scraper_quota.get("remaining_calls_display")
+                    }
+            except Exception:
+                pass
 
-                results["Immowelt"] = {
-                    "status": level,
-                    "status_code": st,
-                    "latency_s": elapsed,
-                    "message": err,
-                    "target_url": IMMOWELT_TEST_URL,
-                    "last_checked_at": now_iso,
-                    "failure_cause": failure_cause,
-                    "quota_exhausted": is_quota_failure,
-                    "remaining_api_calls": scraper_quota.get("remaining_calls_display")
-                }
+        if not fallback_success:
+            account_quota_exhausted = bool(scraper_quota.get("checked") and scraper_quota.get("quota_exhausted"))
+            is_quota_failure = gateway_quota_hit or (
+                account_quota_exhausted and st in (401, 402, 403, 429, 500, 502, 503)
+            )
+            if is_quota_failure:
+                failure_cause = "quota_exhausted"
+                if scraper_quota.get("checked"):
+                    reset_hint = (
+                        f", Reset am {scraper_quota['next_billing_date_de']}"
+                        if scraper_quota.get("next_billing_date_de")
+                        else ""
+                    )
+                    err = (
+                        f"Immowelt nicht erreichbar (HTTP {st} Bot-Schutz/Gateway): Ursache ist das aufgebrauchte ScraperAPI-Kontingent "
+                        f"(0 Immowelt-API-Abrufe / {_fmt_de_int(scraper_quota.get('credits_left'))} Credits übrig, "
+                        f"Verbrauch {_fmt_de_int(scraper_quota.get('request_count'))}/{_fmt_de_int(scraper_quota.get('request_limit'))}{reset_hint}) "
+                        f"— kein Portal-Layout-Fehler."
+                    )
+                else:
+                    err = (
+                        f"Immowelt nicht erreichbar (HTTP {st}): Ursache ist das erschöpfte ScraperAPI-Kontingent "
+                        f"(0 Credits / API-Limit erreicht) — kein Portal-Layout-Fehler."
+                    )
+            elif st in (403, 429):
+                failure_cause = "bot_protection"
+                if scraper_quota.get("checked"):
+                    err = (
+                        f"{err} (ScraperAPI-Kontingent nicht schuld: noch {scraper_quota['remaining_calls_display']} "
+                        f"Abrufe / {_fmt_de_int(scraper_quota.get('credits_left'))} Credits übrig)"
+                    )
+            else:
+                failure_cause = "portal_or_layout_error"
+                if scraper_quota.get("checked"):
+                    err = (
+                        f"{err} (ScraperAPI-Kontingent OK: noch {scraper_quota['remaining_calls_display']} "
+                        f"Abrufe / {_fmt_de_int(scraper_quota.get('credits_left'))} Credits übrig → Portal-/Layout-Ursache)"
+                    )
+
+            return {
+                "status": level,
+                "status_code": st,
+                "latency_s": elapsed,
+                "message": err,
+                "target_url": IMMOWELT_TEST_URL,
+                "last_checked_at": now_iso,
+                "failure_cause": failure_cause,
+                "quota_exhausted": is_quota_failure,
+                "remaining_api_calls": scraper_quota.get("remaining_calls_display")
+            }
     except Exception as e:
-        results["Immowelt"] = {
+        return {
             "status": "critical",
             "status_code": 500,
             "latency_s": round(time.time() - t0, 2),
@@ -429,6 +406,98 @@ def run_canary_checks(force_notify: bool = False) -> Dict[str, Any]:
             "target_url": IMMOWELT_TEST_URL,
             "last_checked_at": now_iso
         }
+    return {
+        "status": "critical",
+        "status_code": 500,
+        "latency_s": round(time.time() - t0, 2),
+        "message": "Immowelt-Fehler: Unbekannter Zustand",
+        "target_url": IMMOWELT_TEST_URL,
+        "last_checked_at": now_iso,
+    }
+
+
+def run_canary_checks(force_notify: bool = False) -> Dict[str, Any]:
+    """
+    Executes live verification tests concurrently across all 6 active portals:
+    Kleinanzeigen, ImmoScout24, Immowelt, KIP, ohne-makler.net, and ZVG-Portal.
+    Saves results to SQLite system_settings and dispatches Telegram alerts if degraded.
+    """
+    now_iso = get_berlin_now_str("%Y-%m-%d %H:%M:%S")
+    scraper_quota = check_scraper_api_quota()
+
+    def _check_kleinanzeigen() -> Dict[str, Any]:
+        from app.scrapers.kleinanzeigen import scrape_kleinanzeigen_deals
+        return _run_search_canary(
+            portal_name="Kleinanzeigen",
+            fetch_fn=lambda: scrape_kleinanzeigen_deals(city="Dortmund", max_results=3),
+            target_url="https://www.kleinanzeigen.de/s-wohnung-kaufen/dortmund/c196l1099",
+            now_iso=now_iso,
+            degraded_msg="Suchlauf lieferte keine Inserate mit gültigem Preis und m² (Formatänderung vermutet).",
+            error_prefix="Verbindungs- oder Parser-Fehler",
+        )
+
+    def _check_immoscout() -> Dict[str, Any]:
+        from app.scrapers.immoscout import search_immoscout_deals
+        return _run_search_canary(
+            portal_name="ImmoScout24",
+            fetch_fn=lambda: search_immoscout_deals(city="Dortmund", max_results=3),
+            target_url="https://www.immobilienscout24.de/Suche/de/nordrhein-westfalen/dortmund/wohnung-kaufen",
+            now_iso=now_iso,
+            degraded_msg="ImmoScout24 lieferte keine parsebaren Angebote (API oder Layout geändert).",
+            error_prefix="ImmoScout-Fehler",
+        )
+
+    def _check_kip() -> Dict[str, Any]:
+        from app.scrapers.kip import reset_kip_state, search_kip_deals
+        return _run_search_canary(
+            portal_name="KIP",
+            fetch_fn=lambda: search_kip_deals(city="Essen", max_results=2),
+            reset_fn=reset_kip_state,
+            target_url="https://www.kip.net/nordrhein-westfalen/essen/kaufen",
+            now_iso=now_iso,
+            degraded_msg="KIP-Suchlauf lieferte keine Inserate mit gültigem Preis und m² (Formatänderung oder Redirect-Loop vermutet).",
+            error_prefix="KIP-Fehler",
+        )
+
+    def _check_ohne_makler() -> Dict[str, Any]:
+        from app.scrapers.ohne_makler import reset_ohne_makler_state, search_ohne_makler_deals
+        return _run_search_canary(
+            portal_name="ohne-makler.net",
+            fetch_fn=lambda: search_ohne_makler_deals(city="Essen", max_results=2),
+            reset_fn=reset_ohne_makler_state,
+            target_url="https://www.ohne-makler.net/immobilien/immobilie-kaufen/nordrhein-westfalen/essen/",
+            now_iso=now_iso,
+            degraded_msg="ohne-makler.net lieferte keine Inserate mit gültigem Preis und m² (HTMX/GeoDB-Format geändert).",
+            error_prefix="ohne-makler.net-Fehler",
+        )
+
+    def _check_zvg() -> Dict[str, Any]:
+        from app.scrapers.zvg import reset_zvg_state, search_zvg_deals
+        return _run_search_canary(
+            portal_name="ZVG-Portal",
+            fetch_fn=lambda: search_zvg_deals(city="Dortmund", radius_km=25, max_results=2),
+            reset_fn=reset_zvg_state,
+            target_url="https://www.zvg-portal.de/index.php?button=Suchen",
+            now_iso=now_iso,
+            require_living_space=False,
+            degraded_msg="ZVG-Portal lieferte keine aktiven Zwangsversteigerungen mit Verkehrswert (Formular-/HTML-Struktur geändert).",
+            error_prefix="ZVG-Portal-Fehler",
+        )
+
+    checks = [
+        ("Kleinanzeigen", _check_kleinanzeigen),
+        ("ImmoScout24", _check_immoscout),
+        ("Immowelt", lambda: _check_immowelt_canary(now_iso, scraper_quota)),
+        ("KIP", _check_kip),
+        ("ohne-makler.net", _check_ohne_makler),
+        ("ZVG-Portal", _check_zvg),
+    ]
+
+    results: Dict[str, Dict[str, Any]] = {}
+    with ThreadPoolExecutor(max_workers=len(checks)) as pool:
+        futures = {name: pool.submit(fn) for name, fn in checks}
+        for name, _ in checks:
+            results[name] = futures[name].result()
 
     # Determine overall status
     overall = "healthy"
@@ -548,15 +617,14 @@ def get_portal_health_status() -> Dict[str, Any]:
     alert_level = get_system_setting("portal_alert_level", "warning")
     alert_title = get_system_setting("portal_alert_title", "⚠️ Portal-Warnung")
 
-    # If never checked, return empty/unknown state
+    # If never checked, return empty/unknown state; also ensure newly added portals appear cleanly alongside cached entries
     if not portals:
         return {
             "overall": "unknown",
             "last_checked_at": None,
             "portals": {
-                "Kleinanzeigen": {"status": "unknown", "message": "Noch nicht geprüft"},
-                "ImmoScout24": {"status": "unknown", "message": "Noch nicht geprüft"},
-                "Immowelt": {"status": "unknown", "message": "Noch nicht geprüft"}
+                p: {"status": "unknown", "message": "Noch nicht geprüft"}
+                for p in KNOWN_CANARY_PORTALS
             },
             "scraper_quota": scraper_quota,
             "alert": {
@@ -566,6 +634,9 @@ def get_portal_health_status() -> Dict[str, Any]:
                 "level": "info"
             }
         }
+
+    for p in KNOWN_CANARY_PORTALS:
+        portals.setdefault(p, {"status": "unknown", "message": "Noch nicht geprüft"})
 
     return {
         "overall": overall,

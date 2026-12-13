@@ -378,7 +378,29 @@ window.immoModalsModule = {
     if (!prop) return;
     if (prop.image_analysis && Array.isArray(prop.image_analysis.analyzed_photos) && prop.image_analysis.analyzed_photos.length > 0) {
       this.openPhotoLightbox(prop.image_analysis.analyzed_photos, 0);
-    } else if (prop.image_url) {
+      return;
+    }
+    let rawGallery = [];
+    if (Array.isArray(prop.gallery_images)) {
+      rawGallery = prop.gallery_images;
+    } else if (typeof prop.gallery_images === 'string' && prop.gallery_images.trim().startsWith('[')) {
+      try {
+        const parsed = JSON.parse(prop.gallery_images);
+        if (Array.isArray(parsed)) rawGallery = parsed;
+      } catch (e) {}
+    }
+    const cleanGallery = rawGallery.filter(u => u && !String(u).includes('images.unsplash.com/photo-1560448204-e02f11c3d0e2'));
+    if (cleanGallery.length > 0) {
+      this.openPhotoLightbox(cleanGallery.map((url, idx) => ({
+        index: idx + 1,
+        url,
+        tag: prop.property_type || 'Exposé-Foto',
+        description: `${prop.title || 'Immobilie'}${prop.address ? ` (${prop.address})` : ''} – Foto ${idx + 1} von ${cleanGallery.length}`,
+        findings: []
+      })), 0);
+      return;
+    }
+    if (prop.image_url) {
       this.openPhotoLightbox([{
         index: 1,
         url: prop.image_url,

@@ -30,6 +30,10 @@ def generate_live_search_url(source_portal: str, city: str, property_type: str =
         return f"https://www.immowelt.de/suche/{city_clean}/wohnungen/kaufen"
     elif "zvg" in source_portal.lower():
         return "https://www.zvg-portal.de/"
+    elif "kip" in source_portal.lower():
+        return "https://www.kip.net/immobilien-suchen"
+    elif "ohne-makler" in source_portal.lower() or "ohnemakler" in source_portal.lower():
+        return "https://www.ohne-makler.net/immobilien/immobilie-kaufen/"
     else:
         return f"https://www.google.com/search?q={city_clean}+immobilie+kaufen+{source_portal}"
 
@@ -273,6 +277,100 @@ def check_portal_url_live(url: str, source_portal: str = "", city: str = "") -> 
             "availability_status": "offline" if st_zvg in (404, 410) else "unknown",
             "status_code": st_zvg,
             "status_message": zvg_res.get("error", "ZVG-Verfahren nicht mehr aktiv"),
+            "last_checked_at": now_iso,
+            "live_search_url": live_fallback,
+            "description": "",
+            "details": {},
+        }
+
+    # 2c. Specialized Live Verification for Kommunales Immobilienportal (kip.net)
+    if "kip.net" in url.lower() or source_portal.lower() == "kip":
+        from app.scrapers.kip import fetch_kip_expose
+        kip_res = fetch_kip_expose(url)
+        if kip_res.get("success"):
+            return {
+                "is_online": True,
+                "availability_status": "online",
+                "status_code": 200,
+                "status_message": "Live erreichbar & aktiv (KIP verifiziert)",
+                "last_checked_at": now_iso,
+                "live_search_url": live_fallback,
+                "title": kip_res.get("title", ""),
+                "price": kip_res.get("price", 0.0),
+                "living_space": kip_res.get("living_space", 0.0),
+                "land_area": kip_res.get("land_area", 0.0),
+                "rooms": kip_res.get("rooms", 0.0),
+                "year_built": kip_res.get("year_built", 1980),
+                "condition": kip_res.get("condition", "Gepflegt"),
+                "description": kip_res.get("description", ""),
+                "details": kip_res.get("details", {}),
+                "lat": kip_res.get("lat"),
+                "lng": kip_res.get("lng"),
+                "street_address": kip_res.get("address"),
+                "postal_code": kip_res.get("postal_code", ""),
+                "locality": kip_res.get("city", ""),
+                "image_url": kip_res.get("image_url", ""),
+                "gallery_images": kip_res.get("images", []),
+                "commission_percent": kip_res.get("commission_percent"),
+                "current_rent": kip_res.get("current_rent", 0.0),
+                "is_rented": kip_res.get("is_rented", 0),
+                "is_private": kip_res.get("is_private", 0),
+                "is_foreclosure": kip_res.get("is_foreclosure", 0),
+                "hausgeld": kip_res.get("hausgeld", 0.0),
+            }
+        st_kip = int(kip_res.get("status_code") or 404)
+        return {
+            "is_online": False,
+            "availability_status": "offline" if st_kip in (404, 410) else "unknown",
+            "status_code": st_kip,
+            "status_message": kip_res.get("error", "KIP-Inserat offline oder nicht mehr verfügbar"),
+            "last_checked_at": now_iso,
+            "live_search_url": live_fallback,
+            "description": "",
+            "details": {},
+        }
+
+    # 2d. Specialized Live Verification for ohne-makler.net
+    if "ohne-makler.net" in url.lower() or "ohne-makler" in source_portal.lower():
+        from app.scrapers.ohne_makler import fetch_ohne_makler_expose
+        om_res = fetch_ohne_makler_expose(url)
+        if om_res.get("success"):
+            return {
+                "is_online": True,
+                "availability_status": "online",
+                "status_code": 200,
+                "status_message": "Live erreichbar & aktiv (ohne-makler.net verifiziert)",
+                "last_checked_at": now_iso,
+                "live_search_url": live_fallback,
+                "title": om_res.get("title", ""),
+                "price": om_res.get("price", 0.0),
+                "living_space": om_res.get("living_space", 0.0),
+                "land_area": om_res.get("land_area", 0.0),
+                "rooms": om_res.get("rooms", 0.0),
+                "year_built": om_res.get("year_built", 1980),
+                "condition": om_res.get("condition", "Gepflegt"),
+                "description": om_res.get("description", ""),
+                "details": om_res.get("details", {}),
+                "lat": om_res.get("lat"),
+                "lng": om_res.get("lng"),
+                "street_address": om_res.get("address"),
+                "postal_code": om_res.get("postal_code", ""),
+                "locality": om_res.get("city", ""),
+                "image_url": om_res.get("image_url", ""),
+                "gallery_images": om_res.get("images", []),
+                "commission_percent": om_res.get("commission_percent", 0.0),
+                "current_rent": om_res.get("current_rent", 0.0),
+                "is_rented": om_res.get("is_rented", 0),
+                "is_private": om_res.get("is_private", 1),
+                "is_foreclosure": 0,
+                "hausgeld": om_res.get("hausgeld", 0.0),
+            }
+        st_om = int(om_res.get("status_code") or 404)
+        return {
+            "is_online": False,
+            "availability_status": "offline" if st_om in (404, 410) else "unknown",
+            "status_code": st_om,
+            "status_message": om_res.get("error", "ohne-makler.net Inserat offline oder nicht mehr verfügbar"),
             "last_checked_at": now_iso,
             "live_search_url": live_fallback,
             "description": "",

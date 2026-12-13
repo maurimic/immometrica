@@ -27,8 +27,10 @@ def normalize_portal_url(url: str) -> str:
         host = parsed.netloc.lower()
         path = parsed.path.rstrip("/") or "/"
         # For expose / Anzeige URLs on major German portals, query params & fragments are tracking-only
-        if any(p in host for p in ("kleinanzeigen.de", "immowelt.de", "immobilienscout24.de")):
-            if "/s-anzeige/" in path or "/expose/" in path:
+        if any(p in host for p in ("kleinanzeigen.de", "immowelt.de", "immobilienscout24.de", "ohne-makler.net", "kip.net")):
+            if "/s-anzeige/" in path or "/expose/" in path or "/immobilie/" in path or ("kip.net" in host and "/kaufen/" in path):
+                if "ohne-makler.net" in host and not path.endswith("/"):
+                    path = path + "/"
                 return urllib.parse.urlunsplit((parsed.scheme.lower(), host, path, "", ""))
         # Otherwise strip common tracking params and fragment
         qs = urllib.parse.parse_qsl(parsed.query, keep_blank_values=False)

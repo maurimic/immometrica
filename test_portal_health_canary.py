@@ -47,41 +47,67 @@ class TestPortalHealthCanary(unittest.TestCase):
         # Reset alert settings before each test
         set_system_setting("portal_alert_active", "0")
         set_system_setting("portal_alert_message", "")
+        set_system_setting("portal_health_status", "")
         set_system_setting("portal_health_overall", "healthy")
         set_system_setting("portal_health_quota", "")
         set_system_setting("telegram_last_canary_alert", "")
         set_system_setting("telegram_last_alert_immowelt", "")
         set_system_setting("telegram_last_alert_kleinanzeigen", "")
         set_system_setting("telegram_last_alert_immoscout24", "")
+        set_system_setting("telegram_last_alert_kip", "")
+        set_system_setting("telegram_last_alert_ohne-makler.net", "")
+        set_system_setting("telegram_last_alert_zvg-portal", "")
 
     def test_get_portal_health_status(self):
         status = get_portal_health_status()
         self.assertIn("overall", status)
         self.assertIn("portals", status)
         self.assertIn("alert", status)
+        for p in ("Kleinanzeigen", "ImmoScout24", "Immowelt", "KIP", "ohne-makler.net", "ZVG-Portal"):
+            self.assertIn(p, status["portals"])
+
+        # Legacy 3-portal cached state must also backfill newly added canary portals cleanly
+        set_system_setting("portal_health_status", '{"Kleinanzeigen":{"status":"healthy"},"ImmoScout24":{"status":"healthy"},"Immowelt":{"status":"healthy"}}')
+        legacy_merged = get_portal_health_status()
+        for p in ("KIP", "ohne-makler.net", "ZVG-Portal"):
+            self.assertIn(p, legacy_merged["portals"])
+            self.assertEqual(legacy_merged["portals"][p]["status"], "unknown")
 
     @patch("app.scrapers.kleinanzeigen.scrape_kleinanzeigen_deals")
     @patch("app.scrapers.immoscout.search_immoscout_deals")
     @patch("app.scrapers.immowelt.fetch_immowelt_expose")
-    def test_run_canary_checks_all_healthy(self, mock_iw, mock_is, mock_ka):
+    @patch("app.scrapers.kip.search_kip_deals")
+    @patch("app.scrapers.ohne_makler.search_ohne_makler_deals")
+    @patch("app.scrapers.zvg.search_zvg_deals")
+    def test_run_canary_checks_all_healthy(self, mock_zvg, mock_om, mock_kip, mock_iw, mock_is, mock_ka):
         mock_ka.return_value = [{"title": "KA Wohnung", "purchase_price": 120000.0, "living_space": 60.0}]
         mock_is.return_value = [{"title": "IS24 Wohnung", "purchase_price": 150000.0, "living_space": 70.0}]
         mock_iw.return_value = {"success": True, "price": 75000.0, "living_space": 59.0, "city": "Hagen"}
+        mock_kip.return_value = [{"title": "KIP ETW", "purchase_price": 198400.0, "living_space": 67.0}]
+        mock_om.return_value = [{"title": "OM ETW", "purchase_price": 289000.0, "living_space": 107.0}]
+        mock_zvg.return_value = [{"title": "ZVG ETW", "purchase_price": 72000.0, "living_space": 67.0, "portal_url": "https://www.zvg-portal.de/index.php?button=showZvg&zvg_id=1&land_abk=nw"}]
 
         res = run_canary_checks()
         self.assertEqual(res["overall"], "healthy")
         self.assertFalse(res["alert_active"])
-        self.assertEqual(res["portals"]["Kleinanzeigen"]["status"], "healthy")
-        self.assertEqual(res["portals"]["ImmoScout24"]["status"], "healthy")
-        self.assertEqual(res["portals"]["Immowelt"]["status"], "healthy")
+        for p in ("Kleinanzeigen", "ImmoScout24", "Immowelt", "KIP", "ohne-makler.net", "ZVG-Portal"):
+            self.assertEqual(res["portals"][p]["status"], "healthy", f"{p} not healthy: {res['portals'].get(p)}")
 
     @patch("app.scrapers.kleinanzeigen.scrape_kleinanzeigen_deals")
     @patch("app.scrapers.immoscout.search_immoscout_deals")
     @patch("app.scrapers.immowelt.fetch_immowelt_expose")
+    @patch("app.scrapers.kip.search_kip_deals")
+    @patch("app.scrapers.ohne_makler.search_ohne_makler_deals")
+    @patch("app.scrapers.zvg.search_zvg_deals")
     @patch("app.portal_health.send_system_telegram_alert")
-    def test_run_canary_checks_immowelt_failing_triggers_alert_and_telegram(self, mock_tg, mock_iw, mock_is, mock_ka):
+    def test_run_canary_checks_immowelt_failing_triggers_alert_and_telegram(
+        self, mock_tg, mock_zvg, mock_om, mock_kip, mock_iw, mock_is, mock_ka
+    ):
         mock_ka.return_value = [{"title": "KA Wohnung", "purchase_price": 120000.0, "living_space": 60.0}]
         mock_is.return_value = [{"title": "IS24 Wohnung", "purchase_price": 150000.0, "living_space": 70.0}]
+        mock_kip.return_value = [{"title": "KIP ETW", "purchase_price": 198400.0, "living_space": 67.0}]
+        mock_om.return_value = [{"title": "OM ETW", "purchase_price": 289000.0, "living_space": 107.0}]
+        mock_zvg.return_value = [{"title": "ZVG ETW", "purchase_price": 72000.0, "living_space": 67.0, "portal_url": "https://www.zvg-portal.de/index.php?button=showZvg&zvg_id=1&land_abk=nw"}]
         # Immowelt fails due to format change (e.g. price and sqm not found)
         mock_iw.return_value = {"success": False, "status_code": 422, "error": "Schema-Änderung: Kaufpreis nicht auffindbar"}
 
@@ -190,13 +216,19 @@ class TestPortalHealthCanary(unittest.TestCase):
     @patch("app.scrapers.kleinanzeigen.scrape_kleinanzeigen_deals")
     @patch("app.scrapers.immoscout.search_immoscout_deals")
     @patch("app.scrapers.immowelt.fetch_immowelt_expose")
+    @patch("app.scrapers.kip.search_kip_deals")
+    @patch("app.scrapers.ohne_makler.search_ohne_makler_deals")
+    @patch("app.scrapers.zvg.search_zvg_deals")
     @patch("app.portal_health.check_scraper_api_quota")
     @patch("app.portal_health.send_system_telegram_alert")
     def test_run_canary_checks_immowelt_quota_exhausted_diagnosis(
-        self, mock_tg, mock_quota, mock_iw, mock_is, mock_ka
+        self, mock_tg, mock_quota, mock_zvg, mock_om, mock_kip, mock_iw, mock_is, mock_ka
     ):
         mock_ka.return_value = [{"title": "KA Wohnung", "purchase_price": 120000.0, "living_space": 60.0}]
         mock_is.return_value = [{"title": "IS24 Wohnung", "purchase_price": 150000.0, "living_space": 70.0}]
+        mock_kip.return_value = [{"title": "KIP ETW", "purchase_price": 198400.0, "living_space": 67.0}]
+        mock_om.return_value = [{"title": "OM ETW", "purchase_price": 289000.0, "living_space": 107.0}]
+        mock_zvg.return_value = [{"title": "ZVG ETW", "purchase_price": 72000.0, "living_space": 67.0, "portal_url": "https://www.zvg-portal.de/index.php?button=showZvg&zvg_id=1&land_abk=nw"}]
         mock_iw.return_value = {"success": False, "status_code": 403, "error": "Blocked"}
         mock_quota.return_value = {
             "configured": True,
@@ -233,13 +265,19 @@ class TestPortalHealthCanary(unittest.TestCase):
     @patch("app.scrapers.kleinanzeigen.scrape_kleinanzeigen_deals")
     @patch("app.scrapers.immoscout.search_immoscout_deals")
     @patch("app.scrapers.immowelt.fetch_immowelt_expose")
+    @patch("app.scrapers.kip.search_kip_deals")
+    @patch("app.scrapers.ohne_makler.search_ohne_makler_deals")
+    @patch("app.scrapers.zvg.search_zvg_deals")
     @patch("app.portal_health.check_scraper_api_quota")
     @patch("app.portal_health.send_system_telegram_alert")
     def test_run_canary_checks_immowelt_portal_error_with_healthy_quota(
-        self, mock_tg, mock_quota, mock_iw, mock_is, mock_ka
+        self, mock_tg, mock_quota, mock_zvg, mock_om, mock_kip, mock_iw, mock_is, mock_ka
     ):
         mock_ka.return_value = [{"title": "KA Wohnung", "purchase_price": 120000.0, "living_space": 60.0}]
         mock_is.return_value = [{"title": "IS24 Wohnung", "purchase_price": 150000.0, "living_space": 70.0}]
+        mock_kip.return_value = [{"title": "KIP ETW", "purchase_price": 198400.0, "living_space": 67.0}]
+        mock_om.return_value = [{"title": "OM ETW", "purchase_price": 289000.0, "living_space": 107.0}]
+        mock_zvg.return_value = [{"title": "ZVG ETW", "purchase_price": 72000.0, "living_space": 67.0, "portal_url": "https://www.zvg-portal.de/index.php?button=showZvg&zvg_id=1&land_abk=nw"}]
         mock_iw.return_value = {"success": False, "status_code": 422, "error": "Schema-Änderung"}
         mock_quota.return_value = {
             "configured": True,
@@ -307,6 +345,63 @@ class TestPortalHealthCanary(unittest.TestCase):
         # Must NOT escalate to &premium=true once gateway reports exhausted credits
         self.assertEqual(len(calls), 2)
         self.assertTrue(all("premium=true" not in u for u in calls))
+
+    @patch("app.scrapers.kleinanzeigen.scrape_kleinanzeigen_deals")
+    @patch("app.scrapers.immoscout.search_immoscout_deals")
+    @patch("app.scrapers.immowelt.fetch_immowelt_expose")
+    @patch("app.scrapers.kip.search_kip_deals")
+    @patch("app.scrapers.ohne_makler.search_ohne_makler_deals")
+    @patch("app.scrapers.zvg.search_zvg_deals")
+    @patch("app.portal_health.send_system_telegram_alert")
+    def test_run_canary_checks_kip_degraded_triggers_alert(
+        self, mock_tg, mock_zvg, mock_om, mock_kip, mock_iw, mock_is, mock_ka
+    ):
+        mock_ka.return_value = [{"title": "KA Wohnung", "purchase_price": 120000.0, "living_space": 60.0}]
+        mock_is.return_value = [{"title": "IS24 Wohnung", "purchase_price": 150000.0, "living_space": 70.0}]
+        mock_iw.return_value = {"success": True, "price": 75000.0, "living_space": 59.0, "city": "Hagen"}
+        mock_kip.return_value = [{"title": "Kaputt ohne Preis", "purchase_price": 0.0, "living_space": 0.0}]
+        mock_om.return_value = [{"title": "OM ETW", "purchase_price": 289000.0, "living_space": 107.0}]
+        mock_zvg.return_value = [{"title": "ZVG Plot", "purchase_price": 45000.0, "living_space": 0.0, "portal_url": "https://www.zvg-portal.de/index.php?button=showZvg&zvg_id=9&land_abk=nw"}]
+        mock_tg.return_value = {"success": True}
+
+        res = run_canary_checks(force_notify=True)
+        self.assertEqual(res["overall"], "degraded")
+        self.assertEqual(res["portals"]["KIP"]["status"], "degraded")
+        self.assertEqual(res["portals"]["ohne-makler.net"]["status"], "healthy")
+        self.assertEqual(res["portals"]["ZVG-Portal"]["status"], "healthy")
+        mock_tg.assert_called_once()
+        self.assertEqual(mock_tg.call_args[1]["portal"], "KIP")
+        self.assertIn("kip.net", mock_tg.call_args[1]["target_url"])
+
+    @patch("app.scrapers.kleinanzeigen.scrape_kleinanzeigen_deals")
+    @patch("app.scrapers.immoscout.search_immoscout_deals")
+    @patch("app.scrapers.immowelt.fetch_immowelt_expose")
+    @patch("app.scrapers.kip.search_kip_deals")
+    @patch("app.scrapers.ohne_makler.search_ohne_makler_deals")
+    @patch("app.scrapers.zvg.search_zvg_deals")
+    @patch("app.portal_health.send_system_telegram_alert")
+    def test_run_canary_checks_ohne_makler_critical_and_zvg_degraded(
+        self, mock_tg, mock_zvg, mock_om, mock_kip, mock_iw, mock_is, mock_ka
+    ):
+        mock_ka.return_value = [{"title": "KA Wohnung", "purchase_price": 120000.0, "living_space": 60.0}]
+        mock_is.return_value = [{"title": "IS24 Wohnung", "purchase_price": 150000.0, "living_space": 70.0}]
+        mock_iw.return_value = {"success": True, "price": 75000.0, "living_space": 59.0, "city": "Hagen"}
+        mock_kip.return_value = [{"title": "KIP ETW", "purchase_price": 198400.0, "living_space": 67.0}]
+        mock_om.side_effect = RuntimeError("HTMX Formular nicht gefunden")
+        mock_zvg.return_value = []
+        mock_tg.return_value = {"success": True}
+
+        res = run_canary_checks(force_notify=True)
+        self.assertEqual(res["overall"], "critical")
+        self.assertEqual(res["portals"]["ohne-makler.net"]["status"], "critical")
+        self.assertEqual(res["portals"]["ohne-makler.net"]["status_code"], 500)
+        self.assertIn("HTMX Formular nicht gefunden", res["portals"]["ohne-makler.net"]["message"])
+        self.assertEqual(res["portals"]["ZVG-Portal"]["status"], "degraded")
+        mock_tg.assert_called_once()
+        self.assertIn("ohne-makler.net", mock_tg.call_args[1]["portal"])
+        self.assertIn("ZVG-Portal", mock_tg.call_args[1]["portal"])
+        self.assertIn("ohne-makler.net", mock_tg.call_args[1]["target_url"])
+        self.assertIn("zvg-portal.de", mock_tg.call_args[1]["target_url"])
 
 
 if __name__ == "__main__":

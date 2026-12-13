@@ -934,7 +934,7 @@ def run_property_ai_audit(
             existing_ai = None
         elif existing_ai.get("knockout_reason") in ("OFFLINE", "MISSING_DESCRIPTION") and not is_offline_now and desc_len_now >= 50:
             existing_ai = None
-        elif not skip_images:
+        elif not skip_images and not existing_ai.get("vision_gated_skip"):
             cached_img = existing_ai.get("image_analysis")
             if not cached_img or (isinstance(cached_img, dict) and cached_img.get("vision_skipped")):
                 if img_report and not img_report.get("vision_skipped"):
@@ -1339,6 +1339,38 @@ def run_property_ai_audit(
                         upd_fields.append("purchase_price = ?")
                         upd_vals.append(live_price)
                         prop["purchase_price"] = live_price
+                    live_sqm = float(fetch_res.get("living_space") or 0.0)
+                    if live_sqm > 0 and (float(prop.get("living_space") or 0) <= 0 or force_refresh):
+                        upd_fields.append("living_space = ?")
+                        upd_vals.append(live_sqm)
+                        prop["living_space"] = live_sqm
+                    live_rooms = float(fetch_res.get("rooms") or 0.0)
+                    if live_rooms > 0 and (float(prop.get("rooms") or 0) <= 0 or force_refresh):
+                        upd_fields.append("rooms = ?")
+                        upd_vals.append(live_rooms)
+                        prop["rooms"] = live_rooms
+                    live_yb = int(fetch_res.get("year_built") or 0)
+                    if live_yb > 1700 and (int(prop.get("year_built") or 0) <= 0 or prop.get("year_built") == 1980 or force_refresh):
+                        upd_fields.append("year_built = ?")
+                        upd_vals.append(live_yb)
+                        prop["year_built"] = live_yb
+                    live_rent = float(fetch_res.get("current_rent") or 0.0)
+                    if live_rent > 0 and (float(prop.get("current_rent") or 0) <= 0 or force_refresh):
+                        upd_fields.append("current_rent = ?")
+                        upd_vals.append(live_rent)
+                        prop["current_rent"] = live_rent
+                        upd_fields.append("is_rented = ?")
+                        upd_vals.append(1)
+                        prop["is_rented"] = 1
+                    elif fetch_res.get("is_rented") and not prop.get("is_rented"):
+                        upd_fields.append("is_rented = ?")
+                        upd_vals.append(1)
+                        prop["is_rented"] = 1
+                    if fetch_res.get("commission_percent") is not None:
+                        live_comm = float(fetch_res["commission_percent"])
+                        upd_fields.append("commission_percent = ?")
+                        upd_vals.append(live_comm)
+                        prop["commission_percent"] = live_comm
 
                     # Adopt gallery returned by live check or only extract when missing/single-thumbnail
                     from app.image_analyst import extract_gallery_images
@@ -1464,15 +1496,21 @@ def run_property_ai_audit(
     )
     is_interesting = (text_score >= 5.0 or text_status in ["GREEN", "YELLOW"]) and not has_critical_trap
 
-    # Stufe 3: Vollständige KI-Bildanalyse aller Fotos (nur für qualifizierte Deals)
+    # Stufe 3: Vollständige KI-Bildanalyse aller Fotos (bei qualifizierten Deals oder explizitem force_refresh)
     from app.image_analyst import analyze_property_images
-    if not skip_images and is_interesting and (not img_report or force_refresh):
+    should_run_stage3 = (
+        not skip_images
+        and (is_interesting or force_refresh)
+        and (not img_report or img_report.get("vision_skipped") or force_refresh)
+    )
+    if should_run_stage3:
         try:
             img_report = analyze_property_images(
                 prop,
                 full_description=desc_clean,
                 api_key=api_key,
                 deep_analysis=use_deep_text,
+                force_vision=bool(force_refresh),
             )
             if img_report and not img_report.get("error"):
                 prop["image_analysis"] = json.dumps(img_report, ensure_ascii=False)
@@ -1488,6 +1526,8 @@ def run_property_ai_audit(
     # Stufe 4: Abschließende ganzheitliche Bewertung (Zahlen, Text & Bilder Fusion)
     # Erst nachdem alle Fotos analysiert vorliegen, werden CaPEx, All-In Rentabilität & Gesamturteil finalisiert!
     if img_report:
+        report.pop("vision_gated_skip", None)
+        report.pop("vision_skip_reason", None)
         report = reconcile_capex_with_images(report, prop, img_report)
         report["image_analysis"] = img_report
         if img_report.get("total_visual_capex", 0) > 0:
@@ -1530,6 +1570,13 @@ def run_property_ai_audit(
         }
     else:
         report["image_analysis"] = None
+        if not skip_images and not is_interesting and not force_refresh:
+            report["vision_gated_skip"] = True
+            report["vision_skip_reason"] = (
+                "Kritisches Text-Risiko erkannt (Smart Vision-Gate)"
+                if has_critical_trap
+                else f"Vorab-Score {text_score:.1f}/10 unter Prüf-Schwelle (Smart Vision-Gate)"
+            )
 
     # Re-run document request to reflect full image analysis (e.g. blueprint presence)
     doc_req = build_missing_documents_request(prop, report)
@@ -1798,6 +1845,7 @@ def execute_property_image_analysis(
             full_description=description,
             api_key=api_key,
             deep_analysis=deep_analysis,
+            force_vision=True,
         )
 
         if isinstance(img_report, dict) and (img_report.get("error") or img_report.get("vision_failed")):
@@ -1835,6 +1883,8 @@ def execute_property_image_analysis(
                     if refreshed_report and isinstance(refreshed_report, dict):
                         ai_data = refreshed_report
                 ai_data = reconcile_capex_with_images(ai_data, prop, img_report)
+                ai_data.pop("vision_gated_skip", None)
+                ai_data.pop("vision_skip_reason", None)
                 doc_req = build_missing_documents_request(prop, ai_data)
                 ai_data["missing_documents"] = doc_req.get("missing_documents", [])
                 ai_data["doc_checklist"] = doc_req.get("missing_documents", [])
@@ -2254,8 +2304,10 @@ def import_property_from_url(payload: Dict[str, Any] = Body(...), request: Reque
     description = ""
     price = 0.0
     sqm = 0.0
+    land_area = 0.0
     rooms = 2.0
     year_built = 1980
+    condition = "Gepflegt"
     address = ""
     postal_code = ""
     city = ""
@@ -2264,6 +2316,12 @@ def import_property_from_url(payload: Dict[str, Any] = Body(...), request: Reque
     lng = None
     gallery_images = []
     details: Dict[str, Any] = {}
+    explicit_comm_pct: Optional[float] = None
+    current_rent = 0.0
+    is_rented_flag = 0
+    explicit_is_private: Optional[int] = None
+    explicit_is_foreclosure: Optional[int] = None
+    hausgeld = 0.0
 
     if "immobilienscout24.de" in url_lower:
         source_portal = "ImmoScout24"
@@ -2372,6 +2430,88 @@ def import_property_from_url(payload: Dict[str, Any] = Body(...), request: Reque
         if zvg_res.get("address"):
             address = zvg_res["address"]
         details = zvg_res.get("details") or {}
+
+    elif "kip.net" in url_lower:
+        source_portal = "KIP"
+        from app.scrapers.kip import fetch_kip_expose
+        kip_res = fetch_kip_expose(raw_url)
+        if not kip_res.get("success"):
+            err_msg = kip_res.get("error") or "KIP-Inserat konnte nicht ausgelesen werden (offline oder ungültige URL)."
+            raise HTTPException(status_code=422, detail=f"Import fehlgeschlagen: {err_msg}")
+        title = kip_res.get("title") or "KIP Immobilienangebot"
+        description = kip_res.get("description") or ""
+        if kip_res.get("price", 0) > 0:
+            price = float(kip_res["price"])
+        if kip_res.get("living_space", 0) > 0:
+            sqm = float(kip_res["living_space"])
+        if kip_res.get("land_area", 0) > 0:
+            land_area = float(kip_res["land_area"])
+        if kip_res.get("rooms", 0) > 0:
+            rooms = float(kip_res["rooms"])
+        if (kip_res.get("year_built") or 0) > 0:
+            year_built = int(kip_res["year_built"])
+        if kip_res.get("condition"):
+            condition = kip_res["condition"]
+        if kip_res.get("postal_code"):
+            postal_code = kip_res["postal_code"]
+        if kip_res.get("city"):
+            city = kip_res["city"]
+        if kip_res.get("address"):
+            address = kip_res["address"]
+        lat = kip_res.get("lat")
+        lng = kip_res.get("lng")
+        if kip_res.get("images"):
+            gallery_images = kip_res["images"]
+            img_url = kip_res.get("image_url") or gallery_images[0]
+        details = kip_res.get("details") or {}
+        if kip_res.get("commission_percent") is not None:
+            explicit_comm_pct = float(kip_res["commission_percent"])
+        current_rent = float(kip_res.get("current_rent") or 0.0)
+        is_rented_flag = int(kip_res.get("is_rented") or (current_rent > 0))
+        explicit_is_private = int(kip_res.get("is_private") or 0)
+        explicit_is_foreclosure = int(kip_res.get("is_foreclosure") or 0)
+        hausgeld = float(kip_res.get("hausgeld") or 0.0)
+
+    elif "ohne-makler.net" in url_lower:
+        source_portal = "ohne-makler.net"
+        from app.scrapers.ohne_makler import fetch_ohne_makler_expose
+        om_res = fetch_ohne_makler_expose(raw_url)
+        if not om_res.get("success"):
+            err_msg = om_res.get("error") or "ohne-makler.net Inserat konnte nicht ausgelesen werden (offline oder ungültige URL)."
+            raise HTTPException(status_code=422, detail=f"Import fehlgeschlagen: {err_msg}")
+        title = om_res.get("title") or "ohne-makler.net Angebot"
+        description = om_res.get("description") or ""
+        if om_res.get("price", 0) > 0:
+            price = float(om_res["price"])
+        if om_res.get("living_space", 0) > 0:
+            sqm = float(om_res["living_space"])
+        if om_res.get("land_area", 0) > 0:
+            land_area = float(om_res["land_area"])
+        if om_res.get("rooms", 0) > 0:
+            rooms = float(om_res["rooms"])
+        if (om_res.get("year_built") or 0) > 0:
+            year_built = int(om_res["year_built"])
+        if om_res.get("condition"):
+            condition = om_res["condition"]
+        if om_res.get("postal_code"):
+            postal_code = om_res["postal_code"]
+        if om_res.get("city"):
+            city = om_res["city"]
+        if om_res.get("address"):
+            address = om_res["address"]
+        lat = om_res.get("lat")
+        lng = om_res.get("lng")
+        if om_res.get("images"):
+            gallery_images = om_res["images"]
+            img_url = om_res.get("image_url") or gallery_images[0]
+        details = om_res.get("details") or {}
+        if om_res.get("commission_percent") is not None:
+            explicit_comm_pct = float(om_res["commission_percent"])
+        current_rent = float(om_res.get("current_rent") or 0.0)
+        is_rented_flag = int(om_res.get("is_rented") or (current_rent > 0))
+        explicit_is_private = int(om_res.get("is_private") or 1)
+        explicit_is_foreclosure = 0
+        hausgeld = float(om_res.get("hausgeld") or 0.0)
 
     else:
         if "kleinanzeigen" in url_lower:
@@ -2507,12 +2647,37 @@ def import_property_from_url(payload: Dict[str, Any] = Body(...), request: Reque
     expected_rent = round(sqm * expected_rent_per_sqm, 2) if detected_prop_type != "Grundstück" else 0.0
     gross_yield = round(((expected_rent * 12.0) / price) * 100.0, 2) if (price > 0 and expected_rent > 0) else 0.0
 
-    cf = calculate_cashflow(price=price, rent=expected_rent, city=city, state=state, postal_code=postal_code, living_space=sqm)
+    cf = calculate_cashflow(
+        price=price,
+        rent=expected_rent,
+        city=city,
+        state=state,
+        postal_code=postal_code,
+        living_space=sqm,
+        commission_percent=(
+            explicit_comm_pct
+            if explicit_comm_pct is not None
+            else (0.0 if ("provisionsfrei" in combined_all.lower() or "ohne provision" in combined_all.lower() or "zvg-portal.de" in url_lower) else 3.57)
+        ),
+        additional_costs=max(50.0, round(hausgeld * 0.35, 2)) if hausgeld > 0 else 50.0,
+    )
     monthly_cashflow = cf.get("monthly_cashflow", 0.0)
 
-    is_foreclosure_val = 1 if ("zvg-portal.de" in url_lower or "zwangsversteigerung" in combined_all.lower() or re.search(r"\bzvg\b", combined_all.lower())) else 0
-    is_private = 1 if ("provisionsfrei" in combined_all.lower() or "privatverkauf" in combined_all.lower() or "von privat" in combined_all.lower() or "ohne provision" in combined_all.lower()) else 0
-    comm_pct = 0.0 if (is_private or is_foreclosure_val) else 3.57
+    is_foreclosure_val = (
+        explicit_is_foreclosure
+        if explicit_is_foreclosure is not None
+        else (1 if ("zvg-portal.de" in url_lower or "zwangsversteigerung" in combined_all.lower() or re.search(r"\bzvg\b", combined_all.lower())) else 0)
+    )
+    is_private = (
+        explicit_is_private
+        if explicit_is_private is not None
+        else (1 if ("provisionsfrei" in combined_all.lower() or "privatverkauf" in combined_all.lower() or "von privat" in combined_all.lower() or "ohne provision" in combined_all.lower()) else 0)
+    )
+    comm_pct = (
+        explicit_comm_pct
+        if explicit_comm_pct is not None
+        else (0.0 if (is_private or is_foreclosure_val) else 3.57)
+    )
 
     tags = ["URL Import", source_portal, state]
     if is_foreclosure_val:
@@ -2554,15 +2719,15 @@ def import_property_from_url(payload: Dict[str, Any] = Body(...), request: Reque
         """, (
             title, address, postal_code, city, state, "DE",
             detected_prop_type, detected_bldg_type,
-            rooms, sqm, 0.0, year_built, "Gepflegt",
+            rooms, sqm, land_area, year_built, condition,
             price, price, 0.0, 0.0, comm_pct,
-            0.0, expected_rent, gross_yield, monthly_cashflow,
+            current_rent, expected_rent, gross_yield, monthly_cashflow,
             benchmark.get("estimated_market_value", price),
             benchmark.get("estimated_market_value_per_sqm", 2800.0),
             benchmark.get("market_deviation_percent", 0.0),
             source_portal, raw_url, img_url,
             1, get_berlin_today_str(),
-            is_private, 0, is_foreclosure_val, 0, "neu",
+            is_private, is_rented_flag, is_foreclosure_val, 0, "neu",
             json.dumps(tags, ensure_ascii=False),
             clean_lat, clean_lng, None, 0.0,
             1, "online", "Live importiert & verifiziert",

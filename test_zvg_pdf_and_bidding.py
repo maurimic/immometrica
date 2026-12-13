@@ -513,10 +513,13 @@ class TestZvgPdfAndBidding(unittest.TestCase):
         from app.main import build_pwa_manifest
         from app.scraper import get_active_search_portals
 
-        self.assertEqual(get_active_search_portals(include_immowelt=False), ["kleinanzeigen", "immoscout24", "zvg-portal"])
+        self.assertEqual(
+            get_active_search_portals(include_immowelt=False),
+            ["kleinanzeigen", "immoscout24", "kip", "ohne-makler", "zvg-portal"],
+        )
         self.assertEqual(
             get_active_search_portals(include_immowelt=True),
-            ["kleinanzeigen", "immoscout24", "zvg-portal", "immowelt"],
+            ["kleinanzeigen", "immoscout24", "kip", "ohne-makler", "zvg-portal", "immowelt"],
         )
 
         # Ensure Claude Sonnet is removed from every active model chain
