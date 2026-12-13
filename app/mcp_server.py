@@ -16,6 +16,7 @@ from app.database import (
 )
 from app.auth import get_current_user, require_auth
 from app.calculator import calculate_cashflow
+from app.datetime_utils import apply_dynamic_days_online, get_berlin_now
 from app.valuation import evaluate_property_valuation, get_city_benchmark, CITY_BENCHMARKS
 
 router = APIRouter(prefix="/mcp", tags=["mcp"])
@@ -267,7 +268,8 @@ def call_tool(payload: Dict[str, Any] = Body(...)):
 
             query = f"SELECT * FROM properties WHERE {' AND '.join(conditions)} ORDER BY gross_yield DESC LIMIT 20"
             cursor.execute(query, params)
-            rows = [dict(r) for r in cursor.fetchall()]
+            berlin_today = get_berlin_now().date()
+            rows = [apply_dynamic_days_online(dict(r), reference_date=berlin_today) for r in cursor.fetchall()]
         finally:
             conn.close()
         return {"result": rows}
@@ -304,7 +306,7 @@ def call_tool(payload: Dict[str, Any] = Body(...)):
             conn.close()
         if not row:
             raise HTTPException(status_code=404, detail="Property not found")
-        return {"result": dict(row)}
+        return {"result": apply_dynamic_days_online(dict(row))}
 
     elif tool_name == "get_city_benchmarks":
         city = args.get("city")

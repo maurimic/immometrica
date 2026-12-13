@@ -812,7 +812,7 @@ E-Mail: ${this.offerData.buyerEmail}`;
       } else {
         this.safeCopyText(
           data.markdown,
-          'Komplettes KI-Dossier (inkl. Portal-Link & Exposé) kopiert – direkt in Gemini einfügbar!'
+          'Komplettes KI-Dossier (inkl. Portal-Link & Exposé) kopiert – direkt in eine KI einfügbar!'
         );
       }
     } catch (err) {

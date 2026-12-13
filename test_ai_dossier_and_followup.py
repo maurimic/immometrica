@@ -358,12 +358,17 @@ class TestAiDossierAndFollowup(unittest.TestCase):
         fallback = Path("static/index.html").read_text(encoding="utf-8")
         for label, html in [("assembled", assembled), ("fallback", fallback)]:
             self.assertIn("Für KI kopieren", html, f"Missing export button in {label}")
+            self.assertNotIn("Für Gemini kopieren", html, f"Vendor-specific export label remained in {label}")
+            self.assertNotIn("für Gemini kopieren", html, f"Vendor-specific export tooltip remained in {label}")
             self.assertIn("KI-Rückfrage zu diesem Objekt", html, f"Missing Q&A card in {label}")
             self.assertIn("copyAiDossier", html, f"Missing copyAiDossier handler in {label}")
             self.assertIn("submitAiFollowup", html, f"Missing submitAiFollowup handler in {label}")
             self.assertIn("formatAiMarkdown(msg.content)", html, f"Missing Markdown renderer in {label}")
             self.assertIn("formatFollowupMeta(msg)", html, f"Missing Cent meta formatter in {label}")
             self.assertIn("resolvePortalUrl(", html, f"Missing ZVG portal URL resolver in {label}")
+        modals_js = Path("static/js/modules/modals.js").read_text(encoding="utf-8")
+        self.assertIn("direkt in eine KI einfügbar!", modals_js)
+        self.assertNotIn("direkt in Gemini einfügbar!", modals_js)
 
     def test_08_cost_estimate_in_cents(self):
         zero_cost = estimate_llm_cost("deepseek-v4-flash-vision-exp", 0, 0)

@@ -10,6 +10,7 @@ import threading
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor
 from app.database import get_connection, get_system_setting
+from app.datetime_utils import apply_dynamic_days_online, get_berlin_now
 
 logger = logging.getLogger("immometrica.properties")
 from app.calculator import calculate_cashflow
@@ -290,9 +291,10 @@ def list_properties(
     finally:
         conn.close()
 
+    berlin_today = get_berlin_now().date()
     results = []
     for r in rows:
-        d = dict(r)
+        d = apply_dynamic_days_online(dict(r), reference_date=berlin_today)
         exp_r = float(d.get("expected_rent") or 0.0)
         p_price = float(d.get("purchase_price") or 0.0)
         d["potential_gross_yield"] = round((exp_r * 12.0 / p_price) * 100.0, 2) if p_price > 0 else 0.0
@@ -316,6 +318,9 @@ def list_properties(
             except Exception:
                 d["gallery_images"] = []
         results.append(d)
+
+    if sort_by == "days_online":
+        results.sort(key=lambda item: item["days_online"], reverse=(direction == "DESC"))
 
     return {
         "total": len(results),
@@ -463,7 +468,7 @@ def _load_property_with_context(property_id: int) -> Dict[str, Any]:
         if not row:
             raise HTTPException(status_code=404, detail="Property not found")
 
-        prop = dict(row)
+        prop = apply_dynamic_days_online(dict(row))
         try:
             prop["tags"] = json.loads(prop.get("tags") or "[]")
         except Exception:
@@ -1824,7 +1829,7 @@ def execute_property_image_analysis(
                 raise HTTPException(status_code=404, detail="Property not found")
             return {"property_id": property_id, "error": True, "error_message": "Property not found", "image_analysis": None}
 
-        prop = dict(row)
+        prop = apply_dynamic_days_online(dict(row))
         description = prop.get("description") or ""
 
         if api_key and ("..." in api_key or "***" in api_key or len(api_key.strip()) < 15):
@@ -2286,7 +2291,7 @@ def import_property_from_url(payload: Dict[str, Any] = Body(...), request: Reque
         try:
             c2 = conn2.cursor()
             c2.execute("SELECT * FROM properties WHERE id = ?", (existing_id,))
-            updated_row = dict(c2.fetchone())
+            updated_row = apply_dynamic_days_online(dict(c2.fetchone()))
         finally:
             conn2.close()
         return {
@@ -2726,7 +2731,7 @@ def import_property_from_url(payload: Dict[str, Any] = Body(...), request: Reque
             benchmark.get("estimated_market_value_per_sqm", 2800.0),
             benchmark.get("market_deviation_percent", 0.0),
             source_portal, raw_url, img_url,
-            1, get_berlin_today_str(),
+            0, get_berlin_today_str(),
             is_private, is_rented_flag, is_foreclosure_val, 0, "neu",
             json.dumps(tags, ensure_ascii=False),
             clean_lat, clean_lng, None, 0.0,
@@ -2750,7 +2755,7 @@ def import_property_from_url(payload: Dict[str, Any] = Body(...), request: Reque
     try:
         c_read = conn_read.cursor()
         c_read.execute("SELECT * FROM properties WHERE id = ?", (new_prop_id,))
-        final_prop = dict(c_read.fetchone())
+        final_prop = apply_dynamic_days_online(dict(c_read.fetchone()))
     finally:
         conn_read.close()
 

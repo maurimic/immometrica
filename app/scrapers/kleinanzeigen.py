@@ -521,7 +521,7 @@ def scrape_kleinanzeigen_deals(
                     "portal_url": full_url,
                     "source_portals": [{"portal": "Kleinanzeigen", "url": full_url, "price": price}],
                     "image_url": img_url,
-                    "days_online": 1,
+                    "days_online": 0,
                     "first_seen_date": get_berlin_today_str(),
                     "is_private": is_private,
                     "is_rented": is_rented,

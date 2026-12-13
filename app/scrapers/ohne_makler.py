@@ -724,7 +724,7 @@ def search_ohne_makler_deals(
             "source_portals": [{"portal": "ohne-makler.net", "url": p_url, "price": price}],
             "image_url": img_url,
             "gallery_images": json.dumps(gallery, ensure_ascii=False),
-            "days_online": 1,
+            "days_online": 0,
             "first_seen_date": today_str,
             "is_private": 1,
             "is_rented": is_rented,

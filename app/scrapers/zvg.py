@@ -835,7 +835,7 @@ def search_zvg_deals(
             "source_portal": "ZVG-Portal",
             "portal_url": purl,
             "image_url": ZVG_PLACEHOLDER_IMG,
-            "days_online": 1,
+            "days_online": 0,
             "first_seen_date": today_str,
             "is_private": 0,
             "is_rented": is_rented,

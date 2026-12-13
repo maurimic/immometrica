@@ -2,6 +2,7 @@ from fastapi import APIRouter, HTTPException, Body
 from typing import Dict, Any, List
 import json
 from app.database import get_connection
+from app.datetime_utils import apply_dynamic_days_online, get_berlin_now
 
 router = APIRouter(prefix="/api/pipeline", tags=["pipeline"])
 
@@ -29,10 +30,11 @@ def get_board():
     finally:
         conn.close()
 
+    berlin_today = get_berlin_now().date()
     columns = {stage["id"]: [] for stage in PIPELINE_STAGES}
 
     for r in rows:
-        d = dict(r)
+        d = apply_dynamic_days_online(dict(r), reference_date=berlin_today)
         try:
             d["tags"] = json.loads(d.get("tags") or "[]")
         except Exception:

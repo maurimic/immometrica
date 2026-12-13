@@ -108,7 +108,7 @@ def init_db():
         status_message TEXT DEFAULT 'Inserat aktiv & online',
         last_checked_at TEXT,
         image_url TEXT,
-        days_online INTEGER DEFAULT 1,
+        days_online INTEGER DEFAULT 0,
         first_seen_date TEXT,
         is_private INTEGER DEFAULT 0,
         is_rented INTEGER DEFAULT 0,
@@ -367,9 +367,29 @@ def init_db():
     cursor.execute("INSERT OR IGNORE INTO system_settings (key, value) VALUES ('crawler_interval_minutes', '60')")
     cursor.execute("UPDATE system_settings SET value = '60' WHERE key = 'crawler_interval_minutes' AND value IN ('15', '30')")
     cursor.execute("INSERT OR IGNORE INTO system_settings (key, value) VALUES ('crawler_active', '0')")
+    sync_properties_days_online(conn)
     conn.commit()
 
     conn.close()
+
+
+def sync_properties_days_online(conn) -> int:
+    """Synchronize stored days_online column with elapsed Berlin days since first_seen_date."""
+    from app.datetime_utils import compute_days_online, get_berlin_now
+
+    today = get_berlin_now().date()
+    cursor = conn.cursor()
+    cursor.execute(
+        "SELECT id, first_seen_date, days_online FROM properties WHERE first_seen_date IS NOT NULL AND first_seen_date != ''"
+    )
+    updates = []
+    for pid, first_seen, stored_days in cursor.fetchall():
+        actual_days = compute_days_online(first_seen, fallback_days=stored_days, reference_date=today)
+        if stored_days != actual_days:
+            updates.append((actual_days, pid))
+    if updates:
+        cursor.executemany("UPDATE properties SET days_online = ? WHERE id = ?", updates)
+    return len(updates)
 
 def seed_data(conn):
     from app.calculator import calculate_cashflow

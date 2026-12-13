@@ -764,7 +764,7 @@ def search_immowelt_deals(
                     "image_url": main_img,
                     "gallery_images": gallery_images,
                     "description": full_desc,
-                    "days_online": 1,
+                    "days_online": 0,
                     "first_seen_date": get_berlin_today_str(),
                     "is_private": is_private,
                     "is_rented": is_rented,

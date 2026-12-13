@@ -351,7 +351,7 @@ def search_immoscout_deals(
                         "source_portals": [{"portal": "ImmoScout24", "url": portal_url, "price": price}],
                         "image_url": img_url,
                         "gallery_images": json.dumps(gallery),
-                        "days_online": 1,
+                        "days_online": 0,
                         "first_seen_date": get_berlin_today_str(),
                         "is_private": is_private,
                         "is_rented": is_rented,
